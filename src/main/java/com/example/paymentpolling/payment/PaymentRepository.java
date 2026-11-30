@@ -1,6 +1,7 @@
 package com.example.paymentpolling.payment;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -24,4 +25,14 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
                           @Param("status") PaymentStatus status,
                           @Param("reason") String reason,
                           @Param("at") Instant at);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update Payment p set p.pspReference = :ref, p.version = p.version + 1
+             where p.id = :id and p.pspReference is null
+            """)
+    int setPspReferenceIfMissing(@Param("id") UUID id, @Param("ref") String pspReference);
+
+    /** Payments saved but never submitted to the provider: candidates for the workflow starter to (re)start. */
+    List<Payment> findTop100ByStatusAndPspReferenceIsNullAndCreatedAtBeforeOrderByCreatedAt(PaymentStatus status, Instant before);
 }

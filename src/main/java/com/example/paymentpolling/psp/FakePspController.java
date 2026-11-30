@@ -21,8 +21,10 @@ import org.springframework.web.bind.annotation.*;
  * <ul>
  *   <li>A payment sits in PROCESSING / REQUIRES_ACTION for a random 5–45 s, then settles.</li>
  *   <li>Amount ending in <b>.13</b> is always DECLINED; ending in <b>.99</b> never settles (shows expiry).</li>
+ *   <li>Amount over <b>10,000</b> is rejected at creation with 422 (shows a non-retryable rejection).</li>
  *   <li>Otherwise 85 % SUCCEEDED, 15 % DECLINED.</li>
- *   <li>Status reads fail with 503 some of the time (shows activity retries).</li>
+ *   <li>Creates and status reads fail with 503 some of the time (shows activity retries).
+ *       Creates are idempotent by {@code Idempotency-Key}, like a real provider.</li>
  * </ul>
  */
 @RestController
@@ -34,6 +36,8 @@ public class FakePspController {
     private record FakePayment(String reference, String clientReference, BigDecimal amount, String currency,
                                Instant settlesAt, PspStatus finalStatus) {
     }
+
+    private static final BigDecimal MAX_AMOUNT = new BigDecimal("10000");
 
     private final Map<String, FakePayment> byReference = new ConcurrentHashMap<>();
     private final Map<String, String> byIdempotencyKey = new ConcurrentHashMap<>();
@@ -47,7 +51,15 @@ public class FakePspController {
     }
 
     @PostMapping("/payments")
-    public PspPaymentResponse create(@RequestHeader("Idempotency-Key") String idempotencyKey, @RequestBody CreateRequest req) {
+    public ResponseEntity<?> create(@RequestHeader("Idempotency-Key") String idempotencyKey, @RequestBody CreateRequest req) {
+        if (req.amount().compareTo(MAX_AMOUNT) > 0) {
+            log.info("[fake-psp] rejecting {}: amount_too_large", req.clientReference());
+            return ResponseEntity.unprocessableEntity().body("amount_too_large");
+        }
+        if (ThreadLocalRandom.current().nextDouble() < errorRate) {
+            log.info("[fake-psp] simulating 503 on create for {}", req.clientReference());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
         String reference = byIdempotencyKey.computeIfAbsent(idempotencyKey, k -> {
             var rnd = ThreadLocalRandom.current();
             int cents = req.amount().remainder(BigDecimal.ONE).movePointRight(2).intValue();
@@ -60,7 +72,7 @@ public class FakePspController {
             log.info("[fake-psp] created {} -> will settle as {} at {}", ref, outcome == null ? "NEVER" : outcome, settlesAt);
             return ref;
         });
-        return view(byReference.get(reference));
+        return ResponseEntity.ok(view(byReference.get(reference)));
     }
 
     @GetMapping("/payments/{reference}")

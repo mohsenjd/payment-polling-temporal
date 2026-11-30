@@ -5,6 +5,7 @@ import com.example.paymentpolling.psp.PspPaymentResponse;
 import io.temporal.activity.ActivityOptions;
 import io.temporal.common.RetryOptions;
 import io.temporal.failure.ActivityFailure;
+import io.temporal.failure.ApplicationFailure;
 import io.temporal.spring.boot.WorkflowImpl;
 import io.temporal.workflow.Async;
 import io.temporal.workflow.Promise;
@@ -57,7 +58,7 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
                     .build());
 
     private boolean checkNowRequested;
-    private String phase = "POLLING";
+    private String phase = "STARTING";
     private int polls;
     private int pollErrors;
     private String lastPspStatus;
@@ -71,8 +72,16 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
         polls = in.pollsSoFar();
         int pollsThisRun = 0;
 
+        String pspReference = in.pspReference();
+        if (pspReference == null) {
+            pspReference = submit(in, deadline);
+            if (pspReference == null) {
+                return; // rejected or never reached; already finalized and notified
+            }
+        }
+
         while (true) {
-            PspPaymentResponse res = poll(in.pspReference());
+            PspPaymentResponse res = poll(pspReference);
             pollsThisRun++;
 
             if (res != null && res.status().isFinal()) {
@@ -93,7 +102,7 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
             // Keep event history bounded for payments that stay pending a long time.
             if (pollsThisRun >= cfg.pollsBeforeContinueAsNew()) {
                 log.info("Continuing as new after {} polls", polls);
-                Workflow.continueAsNew(new TrackPaymentInput(in.paymentId(), in.pspReference(), cfg, deadline, interval, polls));
+                Workflow.continueAsNew(in.continueWith(pspReference, deadline, interval, polls));
             }
 
             long sleep = Math.min(interval, deadline - now());
@@ -103,6 +112,44 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
             checkNowRequested = false;
             interval = Math.min((long) (interval * cfg.backoffCoefficient()), cfg.maxIntervalMs());
         }
+    }
+
+    /**
+     * Step 1: create the payment at the provider. This runs inside the workflow, so if the app
+     * crashes right after the provider accepted it, the activity is retried with the same
+     * idempotency key and we still learn the reference. Returns null if the payment was finalized instead.
+     */
+    private String submit(TrackPaymentInput in, long deadline) {
+        phase = "SUBMITTING";
+        // Keep retrying transient errors (provider down, 5xx, 429) until the overall deadline.
+        PspActivities submitter = Workflow.newActivityStub(PspActivities.class,
+                ActivityOptions.newBuilder()
+                        .setTaskQueue(TaskQueues.PSP_POLLING)
+                        .setStartToCloseTimeout(Duration.ofSeconds(15))
+                        .setScheduleToCloseTimeout(Duration.ofMillis(Math.max(1, deadline - now())))
+                        .setRetryOptions(RetryOptions.newBuilder()
+                                .setInitialInterval(Duration.ofSeconds(1))
+                                .setBackoffCoefficient(2.0)
+                                .setMaximumInterval(Duration.ofMinutes(1))
+                                .setDoNotRetry(PspActivitiesImpl.REJECTED)
+                                .build())
+                        .build());
+        String reference;
+        try {
+            reference = submitter.createPayment(in.paymentId(), in.amount(), in.currency());
+        } catch (ActivityFailure e) {
+            boolean rejected = e.getCause() instanceof ApplicationFailure af && PspActivitiesImpl.REJECTED.equals(af.getType());
+            if (rejected) {
+                complete(in.paymentId(), PaymentStatus.FAILED, "Rejected by provider: " + ((ApplicationFailure) e.getCause()).getOriginalMessage());
+            } else {
+                // We don't know whether the provider has it. EXPIRED (not FAILED) flags it for reconciliation.
+                complete(in.paymentId(), PaymentStatus.EXPIRED, "Could not submit to provider before deadline");
+            }
+            return null;
+        }
+        payments.recordPspReference(in.paymentId(), reference);
+        phase = "POLLING";
+        return reference;
     }
 
     /** Returns null when the provider could not be reached even after retries; the loop just tries again later. */

@@ -36,6 +36,9 @@ demo:
   email:
     mode: log                  # log | smtp
     from: payments@example.com
+  starter:                     # PendingPaymentStarter: restarts workflows that failed to start
+    interval: 30s
+    grace: 30s
   polling:                     # short values so the demo is quick to watch; see README for production values
     initial-interval: 2s
     backoff-coefficient: 1.5

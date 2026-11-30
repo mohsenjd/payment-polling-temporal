@@ -4,6 +4,9 @@ import com.example.paymentpolling.psp.PspClient;
 import com.example.paymentpolling.psp.PspPaymentResponse;
 import io.temporal.failure.ApplicationFailure;
 import io.temporal.spring.boot.ActivityImpl;
+import java.math.BigDecimal;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 
@@ -12,11 +15,25 @@ import org.springframework.web.client.HttpClientErrorException;
 public class PspActivitiesImpl implements PspActivities {
 
     public static final String UNKNOWN_PAYMENT = "UnknownPspPayment";
+    public static final String REJECTED = "PspRejected";
 
     private final PspClient psp;
 
     public PspActivitiesImpl(PspClient psp) {
         this.psp = psp;
+    }
+
+    @Override
+    public String createPayment(String paymentId, BigDecimal amount, String currency) {
+        try {
+            return psp.createPayment(UUID.fromString(paymentId), amount, currency);
+        } catch (HttpClientErrorException e) {
+            if (e.getStatusCode() == HttpStatus.TOO_MANY_REQUESTS || e.getStatusCode() == HttpStatus.REQUEST_TIMEOUT) {
+                throw e; // transient, retry
+            }
+            // Other 4xx: the provider refused this payment; retrying the same request won't change that.
+            throw ApplicationFailure.newNonRetryableFailure(rejectionReason(e), REJECTED);
+        }
     }
 
     @Override
@@ -28,5 +45,10 @@ public class PspActivitiesImpl implements PspActivities {
             throw ApplicationFailure.newNonRetryableFailure("Provider does not know " + pspReference, UNKNOWN_PAYMENT);
         }
         // Everything else (5xx, 429, timeouts) propagates and is retried per the workflow's RetryOptions.
+    }
+
+    private static String rejectionReason(HttpClientErrorException e) {
+        String body = e.getResponseBodyAsString();
+        return body.isBlank() ? e.getStatusCode().toString() : body;
     }
 }

@@ -1,0 +1,36 @@
+package com.example.paymentpolling.payment;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.math.BigDecimal;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+
+/**
+ * A payment saved without a workflow (as if Temporal was down at create time) gets its workflow
+ * started by the recovery job, and running the job again does not start a second one.
+ */
+@SpringBootTest(properties = {
+        "spring.temporal.test-server.enabled=true",
+        "demo.starter.grace=0s",
+        "demo.starter.interval=1h" // run it manually in the test
+})
+class PendingPaymentStarterTest {
+
+    @Autowired PaymentRepository payments;
+    @Autowired PaymentService service;
+    @Autowired PendingPaymentStarter starter;
+
+    @Test
+    void startsWorkflowForOrphanedPaymentExactlyOnce() {
+        Payment orphan = payments.save(new Payment("m_1", new BigDecimal("12.00"), "EUR", "a@example.com",
+                "http://localhost/unused"));
+
+        starter.startMissingWorkflows();
+
+        // A second start attempt must be rejected as "already running".
+        assertThat(service.startTracking(orphan)).isFalse();
+        starter.startMissingWorkflows(); // no exception, no duplicate
+    }
+}

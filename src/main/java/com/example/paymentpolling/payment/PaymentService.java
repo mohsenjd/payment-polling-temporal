@@ -1,20 +1,24 @@
 package com.example.paymentpolling.payment;
 
 import com.example.paymentpolling.config.PollingProperties;
-import com.example.paymentpolling.psp.PspClient;
 import com.example.paymentpolling.workflow.PaymentTrackingWorkflow;
 import com.example.paymentpolling.workflow.TaskQueues;
 import com.example.paymentpolling.workflow.TrackPaymentInput;
 import com.example.paymentpolling.workflow.TrackingProgress;
 import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowExecutionAlreadyStarted;
 import io.temporal.client.WorkflowOptions;
-import io.temporal.client.WorkflowStub;
+import io.grpc.Context;
+import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class PaymentService {
@@ -22,44 +26,69 @@ public class PaymentService {
     private static final Logger log = LoggerFactory.getLogger(PaymentService.class);
 
     private final PaymentRepository payments;
-    private final PspClient psp;
     private final WorkflowClient workflowClient;
     private final PollingProperties polling;
     private final String defaultCallbackUrl;
+    private final Duration startTimeout;
+    private final ScheduledExecutorService deadlines = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().name("workflow-start-deadline").daemon().factory());
 
-    public PaymentService(PaymentRepository payments, PspClient psp, WorkflowClient workflowClient,
-                          PollingProperties polling,
-                          @org.springframework.beans.factory.annotation.Value("${demo.default-merchant-callback-url}") String defaultCallbackUrl) {
+    public PaymentService(PaymentRepository payments, WorkflowClient workflowClient, PollingProperties polling,
+                          @Value("${demo.default-merchant-callback-url}") String defaultCallbackUrl,
+                          @Value("${demo.workflow-start-timeout:3s}") Duration startTimeout) {
         this.payments = payments;
-        this.psp = psp;
         this.workflowClient = workflowClient;
         this.polling = polling;
         this.defaultCallbackUrl = defaultCallbackUrl;
+        this.startTimeout = startTimeout;
     }
 
     /**
-     * Creates the payment at the provider, stores it, and starts one tracking workflow for it.
-     * The workflow ID is derived from the payment ID, so Temporal itself guarantees there is
-     * never more than one poller per payment.
+     * Saves the payment and starts its workflow. The workflow, not this method, talks to the provider,
+     * so nothing can exist at the provider without a tracker.
+     *
+     * <p>If starting the workflow fails (Temporal briefly unreachable), the saved row has no provider
+     * reference yet and {@link PendingPaymentStarter} starts the workflow later. Nothing has been sent to
+     * the provider at that point, so no money can move untracked.
      */
-    @Transactional
     public Payment create(CreatePaymentRequest req) {
         String callback = Optional.ofNullable(req.merchantCallbackUrl()).filter(s -> !s.isBlank()).orElse(defaultCallbackUrl);
-        Payment payment = new Payment(req.merchantId(), req.amount(), req.currency().toUpperCase(), req.customerEmail(), callback);
+        Payment payment = payments.save(new Payment(req.merchantId(), req.amount(), req.currency().toUpperCase(),
+                req.customerEmail(), callback));
+        try {
+            startTracking(payment);
+        } catch (RuntimeException e) {
+            log.warn("Could not start workflow for {} now; the starter job will retry: {}", payment.getId(), e.getMessage());
+        }
+        return payment;
+    }
 
-        String pspReference = psp.createPayment(payment.getId(), payment.getAmount(), payment.getCurrency());
-        payment.assignPspReference(pspReference);
-        payments.save(payment);
-
+    /**
+     * Starts the tracking workflow. Safe to call more than once: the workflow ID is derived from the
+     * payment ID, and Temporal rejects a second running workflow with the same ID.
+     *
+     * @return true if this call started it, false if it was already running
+     */
+    public boolean startTracking(Payment payment) {
         PaymentTrackingWorkflow workflow = workflowClient.newWorkflowStub(PaymentTrackingWorkflow.class,
                 WorkflowOptions.newBuilder()
                         .setWorkflowId(workflowId(payment.getId()))
                         .setTaskQueue(TaskQueues.PAYMENT_WORKFLOWS)
                         .build());
-        WorkflowClient.start(workflow::track, TrackPaymentInput.start(payment.getId(), pspReference, polling.toConfig()));
-
-        log.info("Payment {} created at PSP as {}, tracking workflow started", payment.getId(), pspReference);
-        return payment;
+        // Bound the call: by default the client retries for up to a minute when Temporal is unreachable,
+        // which would stall the API. Fail fast instead; PendingPaymentStarter picks it up later.
+        try (Context.CancellableContext ctx = Context.current().withDeadlineAfter(startTimeout.toMillis(), TimeUnit.MILLISECONDS, deadlines)) {
+            ctx.call(() -> WorkflowClient.start(workflow::track,
+                    TrackPaymentInput.start(payment.getId(), payment.getAmount(), payment.getCurrency(), polling.toConfig())));
+            log.info("Tracking workflow started for payment {}", payment.getId());
+            return true;
+        } catch (WorkflowExecutionAlreadyStarted e) {
+            return false;
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     public Optional<PaymentView> find(UUID id) {
@@ -75,7 +104,7 @@ public class PaymentService {
         try {
             return workflowClient.newWorkflowStub(PaymentTrackingWorkflow.class, workflowId(id)).progress();
         } catch (Exception e) {
-            // Query can fail if the workflow history was archived or the worker is down; the DB row is still authoritative.
+            // Query can fail if the workflow isn't started yet, was archived, or no worker is up; the DB row is still authoritative.
             log.debug("Could not query workflow for {}: {}", id, e.getMessage());
             return null;
         }

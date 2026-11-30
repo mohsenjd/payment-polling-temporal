@@ -30,6 +30,8 @@ class PaymentTrackingWorkflowTest {
             Duration.ofSeconds(2).toMillis(), 2.0, Duration.ofSeconds(30).toMillis(),
             Duration.ofMinutes(5).toMillis(), 1000);
 
+    private static final BigDecimal AMOUNT = new BigDecimal("25.00");
+
     private TestWorkflowEnvironment env;
     private PspActivities psp;
     private PaymentActivities payments;
@@ -131,14 +133,81 @@ class PaymentTrackingWorkflowTest {
         verify(notifications, atLeast(2)).notifyMerchant(id);
     }
 
+    // --- submission step (first run, no provider reference yet) ---
+
+    @Test
+    void submitsToProviderRecordsReferenceThenPolls() {
+        when(psp.createPayment(anyString(), any(), anyString())).thenReturn("psp_new");
+        when(psp.fetchStatus("psp_new")).thenReturn(status(PspStatus.PROCESSING), status(PspStatus.SUCCEEDED));
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+
+        String id = runFresh();
+
+        var order = inOrder(psp, payments);
+        order.verify(psp).createPayment(id, AMOUNT, "EUR");
+        order.verify(payments).recordPspReference(id, "psp_new");
+        order.verify(psp, times(2)).fetchStatus("psp_new");
+        order.verify(payments).finalizePayment(id, PaymentStatus.SUCCEEDED, null);
+    }
+
+    @Test
+    void transientSubmitErrorsAreRetried() {
+        when(psp.createPayment(anyString(), any(), anyString()))
+                .thenThrow(new RuntimeException("503"))
+                .thenThrow(new RuntimeException("503"))
+                .thenReturn("psp_retry");
+        when(psp.fetchStatus("psp_retry")).thenReturn(status(PspStatus.SUCCEEDED));
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+
+        String id = runFresh();
+
+        verify(psp, times(3)).createPayment(id, AMOUNT, "EUR");
+        verify(payments).finalizePayment(id, PaymentStatus.SUCCEEDED, null);
+    }
+
+    @Test
+    void providerRejectionFailsPaymentWithoutPolling() {
+        when(psp.createPayment(anyString(), any(), anyString()))
+                .thenThrow(ApplicationFailure.newNonRetryableFailure("amount_too_large", PspActivitiesImpl.REJECTED));
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+
+        String id = runFresh();
+
+        verify(psp, times(1)).createPayment(id, AMOUNT, "EUR");
+        verify(psp, never()).fetchStatus(anyString());
+        verify(payments, never()).recordPspReference(anyString(), anyString());
+        verify(payments).finalizePayment(id, PaymentStatus.FAILED, "Rejected by provider: amount_too_large");
+        verify(notifications).notifyMerchant(id);
+    }
+
+    @Test
+    void providerUnreachableUntilDeadlineExpiresPayment() {
+        when(psp.createPayment(anyString(), any(), anyString())).thenThrow(new RuntimeException("connection refused"));
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+
+        String id = runFresh();
+
+        verify(psp, never()).fetchStatus(anyString());
+        verify(payments).finalizePayment(id, PaymentStatus.EXPIRED, "Could not submit to provider before deadline");
+    }
+
+    private String runFresh() {
+        return start(null);
+    }
+
+    /** Simulates a run that already has a provider reference (e.g. after continue-as-new). */
     private String run(String pspReference) {
+        return start(pspReference);
+    }
+
+    private String start(String pspReference) {
         String paymentId = UUID.randomUUID().toString();
         PaymentTrackingWorkflow wf = env.getWorkflowClient().newWorkflowStub(PaymentTrackingWorkflow.class,
                 WorkflowOptions.newBuilder()
                         .setWorkflowId("payment-" + paymentId)
                         .setTaskQueue(TaskQueues.PAYMENT_WORKFLOWS)
                         .build());
-        wf.track(new TrackPaymentInput(paymentId, pspReference, FAST, 0, 0, 0));
+        wf.track(new TrackPaymentInput(paymentId, AMOUNT, "EUR", pspReference, FAST, 0, 0, 0));
         return paymentId;
     }
 
