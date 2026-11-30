@@ -12,7 +12,7 @@ public class Payment {
     @Id
     private UUID id;
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 64)
     private String merchantId;
 
     @Column(nullable = false, precision = 19, scale = 2)
@@ -21,19 +21,21 @@ public class Payment {
     @Column(nullable = false, length = 3)
     private String currency;
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 320)
     private String customerEmail;
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 2048)
     private String merchantCallbackUrl;
 
     /** Reference the payment provider gave us; used for polling. */
+    @Column(length = 128, unique = true)
     private String pspReference;
 
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false)
+    @Column(nullable = false, length = 16)
     private PaymentStatus status;
 
+    @Column(length = 1000)
     private String failureReason;
 
     @Column(nullable = false)

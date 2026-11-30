@@ -34,15 +34,31 @@ Everything runs in one app so the demo is self-contained: a **fake provider** (`
 
 ## Run it
 
-Requires Java 21+ and the [Temporal CLI](https://docs.temporal.io/cli) (`brew install temporal`).
+Requires Java 21+ and Docker.
 
 ```bash
-temporal server start-dev          # terminal 1 — Temporal on :7233, UI on http://localhost:8233
-./mvnw spring-boot:run             # terminal 2 — app on :8080
+./mvnw spring-boot:run
 ```
 
-(Or `docker compose up -d` instead of the CLI; see `docker-compose.yml`. Add
-`--db-filename temporal.db` to `start-dev` to keep workflows across Temporal restarts.)
+That's it: Spring Boot's Docker Compose support starts everything in `docker-compose.yml` first
+and wires the database connection automatically:
+
+| Service | Address |
+|---|---|
+| App | http://localhost:8080 |
+| Postgres 17 | `localhost:5433`, db/user/password `payments` (5432 is left free for a local install) |
+| Temporal (dev server) | `localhost:7233`, UI http://localhost:8233 |
+| Mailpit | SMTP `localhost:1025`, UI http://localhost:8025 |
+
+Containers keep running (and keep their data in named volumes) after the app stops.
+`docker compose down` stops them; `docker compose down -v` also wipes the data.
+The schema is managed by Flyway (`src/main/resources/db/migration`); Hibernate only validates it.
+
+Emails are logged by default. To send them to Mailpit instead:
+`./mvnw spring-boot:run -Dspring-boot.run.arguments=--demo.email.mode=smtp`.
+
+Running without Docker Compose (e.g. `java -jar`)? Point it at Postgres and Temporal yourself:
+`DB_URL`, `DB_USERNAME`, `DB_PASSWORD` and `spring.temporal.connection.target`.
 
 The app needs Temporal reachable at **startup** (the Temporal starter fails fast, so in Kubernetes
 the pod restarts until it is). After startup, a Temporal outage does not block the API; see below.
@@ -71,22 +87,28 @@ poll, retry, timer and notification in its history.
 Things to try:
 
 - **Kill the app while payments are pending, start it again.** Polling resumes where it left off; no payment is lost or polled twice.
-- **Stop Temporal (with `--db-filename`), create a payment, start Temporal again.** The API still answers `201` in ~3s with a PENDING payment that has no provider reference; within ~30s `PendingPaymentStarter` logs `Recovered payment …` and the payment is submitted and tracked normally.
+- **`docker compose stop temporal`, create a payment, `docker compose start temporal`.** The API still answers `201` in ~3s with a PENDING payment that has no provider reference; within ~30s `PendingPaymentStarter` logs `Recovered payment …` and the payment is submitted and tracked normally.
 - Watch the logs for `simulating 503` (provider) and `simulating 500` (merchant) and the retries that follow.
-- Set `demo.email.mode=smtp` with Mailpit running to see the emails at http://localhost:8025.
+- Look at the data: `docker compose exec postgres psql -U payments -c 'select amount, status, psp_reference, failure_reason from payments'`.
 
 ## Tests
 
 ```bash
-./mvnw test
+./mvnw test      # needs Docker (Testcontainers)
 ```
 
+- `PaymentFlowIntegrationTest`: the whole flow over real HTTP (API → workflow → fake provider →
+  Postgres → merchant webhook) with Postgres in Testcontainers and Temporal's in-memory test server:
+  success, decline, provider rejection, request validation.
 - `PaymentTrackingWorkflowTest` runs the real workflow against Temporal's in-memory time-skipping
   test server (minutes of timers pass in milliseconds) with mocked activities: submission (success,
   transient errors, rejection, provider unreachable), success after several polls, decline, expiry,
   provider outage, already-finalized, and merchant outage.
 - `PendingPaymentStarterTest`: a payment saved without a workflow gets one started, exactly once.
 - `PaymentActivitiesImplTest`: DB activities are idempotent and fail loudly for unknown payments.
+
+Every Spring test runs on real Postgres 17 (same image as docker-compose), so the Flyway migrations
+and the Hibernate schema validation are exercised on every build.
 
 ## Design notes
 
@@ -107,7 +129,7 @@ Things to try:
 
 ### Before production
 
-- Replace H2 with Postgres and `ddl-auto` with Flyway/Liquibase.
+- Run Temporal as a proper cluster (or Temporal Cloud) instead of the dev server.
 - Use realistic polling values, e.g. initial 10s, max 10m, timeout 24h–72h depending on the payment method.
 - On expiry, try to cancel the payment at the provider and keep a reconciliation job against settlement reports.
 - Turn "Giving up on … notification" into an alert or dead-letter table.

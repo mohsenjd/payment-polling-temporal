@@ -1,17 +1,44 @@
-# Optional. Alternative to `temporal server start-dev`, plus Mailpit to see real emails.
+# Started automatically by `./mvnw spring-boot:run` (spring-boot-docker-compose), or by hand:
 #   docker compose up -d
-#   ./mvnw spring-boot:run -Dspring-boot.run.arguments=--demo.email.mode=smtp
-# Temporal UI: http://localhost:8233   Mailpit UI: http://localhost:8025
+# Postgres: localhost:5433 (5432 is left free for a local install)
+# Temporal: localhost:7233, UI http://localhost:8233
+# Mailpit:  SMTP localhost:1025, UI http://localhost:8025 (run the app with --demo.email.mode=smtp)
 services:
+  postgres:
+    image: postgres:17.6-alpine
+    environment:
+      POSTGRES_DB: payments
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: payments
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payments -d payments"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   temporal:
     image: temporalio/temporal:1.10.1
-    command: ["server", "start-dev", "--ip", "0.0.0.0"]
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/data/temporal.db"]
+    user: root   # so the dev server can write its database to the named volume
     ports:
       - "7233:7233"
       - "8233:8233"
+    volumes:
+      - temporaldata:/data
+    labels:
+      # not a service Spring Boot knows; just wait for its port
+      org.springframework.boot.readiness-check.tcp.connect-timeout: 2s
 
   mailpit:
     image: axllent/mailpit:v1.27.0
     ports:
-      - "1025:1025"   # SMTP
-      - "8025:8025"   # web UI
+      - "1025:1025"
+      - "8025:8025"
+
+volumes:
+  pgdata:
+  temporaldata:

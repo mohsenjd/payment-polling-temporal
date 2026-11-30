@@ -19,10 +19,10 @@ import org.springframework.web.bind.annotation.*;
  *
  * <p>Behaviour, chosen so every path of the workflow can be seen:
  * <ul>
- *   <li>A payment sits in PROCESSING / REQUIRES_ACTION for a random 5–45 s, then settles.</li>
+ *   <li>A payment sits in PROCESSING / REQUIRES_ACTION for a random 5–45 s (configurable), then settles.</li>
  *   <li>Amount ending in <b>.13</b> is always DECLINED; ending in <b>.99</b> never settles (shows expiry).</li>
  *   <li>Amount over <b>10,000</b> is rejected at creation with 422 (shows a non-retryable rejection).</li>
- *   <li>Otherwise 85 % SUCCEEDED, 15 % DECLINED.</li>
+ *   <li>Otherwise 85 % SUCCEEDED, 15 % DECLINED (configurable).</li>
  *   <li>Creates and status reads fail with 503 some of the time (shows activity retries).
  *       Creates are idempotent by {@code Idempotency-Key}, like a real provider.</li>
  * </ul>
@@ -42,9 +42,18 @@ public class FakePspController {
     private final Map<String, FakePayment> byReference = new ConcurrentHashMap<>();
     private final Map<String, String> byIdempotencyKey = new ConcurrentHashMap<>();
     private final double errorRate;
+    private final double successRate;
+    private final Duration minSettle;
+    private final Duration maxSettle;
 
-    public FakePspController(@Value("${demo.psp.fake-error-rate:0.2}") double errorRate) {
+    public FakePspController(@Value("${demo.psp.fake-error-rate:0.2}") double errorRate,
+                             @Value("${demo.psp.fake-success-rate:0.85}") double successRate,
+                             @Value("${demo.psp.fake-settle-min:5s}") Duration minSettle,
+                             @Value("${demo.psp.fake-settle-max:45s}") Duration maxSettle) {
         this.errorRate = errorRate;
+        this.successRate = successRate;
+        this.minSettle = minSettle;
+        this.maxSettle = maxSettle;
     }
 
     public record CreateRequest(String clientReference, BigDecimal amount, String currency) {
@@ -65,8 +74,8 @@ public class FakePspController {
             int cents = req.amount().remainder(BigDecimal.ONE).movePointRight(2).intValue();
             PspStatus outcome = cents == 13 ? PspStatus.DECLINED
                     : cents == 99 ? null // never settles
-                    : rnd.nextDouble() < 0.85 ? PspStatus.SUCCEEDED : PspStatus.DECLINED;
-            Instant settlesAt = Instant.now().plus(Duration.ofSeconds(rnd.nextInt(5, 46)));
+                    : rnd.nextDouble() < successRate ? PspStatus.SUCCEEDED : PspStatus.DECLINED;
+            Instant settlesAt = Instant.now().plusMillis(rnd.nextLong(minSettle.toMillis(), maxSettle.toMillis() + 1));
             String ref = "psp_" + Long.toHexString(rnd.nextLong() & Long.MAX_VALUE);
             byReference.put(ref, new FakePayment(ref, req.clientReference(), req.amount(), req.currency(), settlesAt, outcome));
             log.info("[fake-psp] created {} -> will settle as {} at {}", ref, outcome == null ? "NEVER" : outcome, settlesAt);
@@ -87,7 +96,7 @@ public class FakePspController {
 
     private static PspPaymentResponse view(FakePayment p) {
         PspStatus status;
-        if (p.finalStatus() != null && Instant.now().isAfter(p.settlesAt())) {
+        if (p.finalStatus() != null && !Instant.now().isBefore(p.settlesAt())) {
             status = p.finalStatus();
         } else {
             status = Instant.now().getEpochSecond() % 2 == 0 ? PspStatus.PROCESSING : PspStatus.REQUIRES_ACTION;

@@ -1,0 +1,99 @@
+package com.example.paymentpolling;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+import com.example.paymentpolling.merchant.FakeMerchantController;
+import com.example.paymentpolling.merchant.MerchantNotification;
+import com.example.paymentpolling.payment.PaymentRepository;
+import com.example.paymentpolling.payment.PaymentStatus;
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpStatus;
+
+/**
+ * Whole flow over real HTTP: API → workflow → fake provider → Postgres → customer email + merchant webhook.
+ * Postgres runs in Testcontainers; Temporal is the SDK's in-memory test server.
+ * The fake provider settles instantly and never errors, so outcomes are deterministic.
+ */
+@Import(TestcontainersConfiguration.class)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT, properties = {
+        "server.port=18080",
+        "spring.temporal.test-server.enabled=true",
+        "demo.psp.fake-error-rate=0",
+        "demo.psp.fake-success-rate=1.0",
+        "demo.psp.fake-settle-min=0s",
+        "demo.psp.fake-settle-max=0s",
+        "demo.merchant.fake-failure-rate=0",
+        "demo.polling.initial-interval=200ms",
+})
+class PaymentFlowIntegrationTest {
+
+    @Autowired TestRestTemplate http;
+    @Autowired PaymentRepository payments;
+    @Autowired FakeMerchantController merchant;
+
+    @Test
+    void succeededPaymentIsStoredAndMerchantNotified() {
+        UUID id = create("25.00");
+
+        awaitStatus(id, PaymentStatus.SUCCEEDED);
+        var row = payments.findById(id).orElseThrow();
+        assertThat(row.getPspReference()).startsWith("psp_");
+        assertThat(row.getFinalizedAt()).isNotNull();
+        awaitMerchantEvent(id + ":SUCCEEDED");
+    }
+
+    @Test
+    void declinedPaymentFails() {
+        UUID id = create("10.13"); // fake provider always declines .13
+
+        awaitStatus(id, PaymentStatus.FAILED);
+        assertThat(payments.findById(id).orElseThrow().getFailureReason()).isEqualTo("insufficient_funds");
+        awaitMerchantEvent(id + ":FAILED");
+    }
+
+    @Test
+    void providerRejectionFailsWithoutReference() {
+        UUID id = create("20000.00"); // over the fake provider's limit
+
+        awaitStatus(id, PaymentStatus.FAILED);
+        var row = payments.findById(id).orElseThrow();
+        assertThat(row.getPspReference()).isNull();
+        assertThat(row.getFailureReason()).isEqualTo("Rejected by provider: amount_too_large");
+    }
+
+    @Test
+    void invalidRequestIsRejected() {
+        var res = http.postForEntity("/api/payments", Map.of("merchantId", "m", "amount", 0, "currency", "EURO",
+                "customerEmail", "not-an-email"), String.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    private UUID create(String amount) {
+        var res = http.postForEntity("/api/payments", Map.of(
+                "merchantId", "m_it",
+                "amount", new BigDecimal(amount),
+                "currency", "EUR",
+                "customerEmail", "buyer@example.com"), Map.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        return UUID.fromString((String) res.getBody().get("id"));
+    }
+
+    private void awaitStatus(UUID id, PaymentStatus expected) {
+        await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(200)).untilAsserted(() ->
+                assertThat(payments.findById(id).orElseThrow().getStatus()).isEqualTo(expected));
+    }
+
+    private void awaitMerchantEvent(String eventId) {
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(merchant.list()).extracting(MerchantNotification::eventId).contains(eventId));
+    }
+}
