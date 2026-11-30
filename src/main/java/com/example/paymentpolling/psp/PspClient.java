@@ -2,6 +2,7 @@ package com.example.paymentpolling.psp;
 
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
@@ -10,8 +11,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 /**
- * HTTP client for the payment provider. The provider has no webhooks, so
- * {@link #getPayment(String)} is the only way to learn about status changes.
+ * HTTP client for the payment provider. The provider has no webhooks, so we learn about status
+ * changes by polling: one payment at a time ({@link #getPayment(String)}) or in bulk ({@link #listChanges}).
  */
 @Component
 public class PspClient {
@@ -36,5 +37,21 @@ public class PspClient {
 
     public PspPaymentResponse getPayment(String reference) {
         return http.get().uri("/payments/{ref}", reference).retrieve().body(PspPaymentResponse.class);
+    }
+
+    /**
+     * Payments whose status changed at or after {@code since}, oldest first. Pass the previous page's
+     * {@code nextCursor} to continue; the cursor makes paging stable even when many changes share a timestamp.
+     */
+    public PspChangesPage listChanges(Instant since, String cursor, int limit) {
+        return http.get().uri(b -> {
+                    b.path("/payments/changes").queryParam("since", since.toString()).queryParam("limit", limit);
+                    if (cursor != null) {
+                        b.queryParam("cursor", cursor);
+                    }
+                    return b.build();
+                })
+                .retrieve()
+                .body(PspChangesPage.class);
     }
 }

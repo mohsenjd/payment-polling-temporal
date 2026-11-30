@@ -29,6 +29,47 @@ For each payment the workflow:
  └───────────────────────────────────────────────────────────────────────┘
 ```
 
+## Two polling modes
+
+| | `per-payment` (default) | `bulk` |
+|---|---|---|
+| Who calls the provider | each payment workflow, `GET /payments/{ref}` with backoff | one `psp-sync` workflow, `GET /payments/changes?since=…` every 3 s |
+| Provider calls | grows with the number of pending payments | one per page per interval, regardless of how many are pending |
+| How a payment learns its result | its own poll | a `providerUpdate` signal from `psp-sync` |
+| Per-payment polling | the main mechanism | a slow fallback (first poll after 30 s, then 30 s → 2 m) in case the feed misses something |
+| Requires | nothing special | the provider must offer a "changed since" endpoint |
+
+```
+ ┌──────────── psp-sync workflow (one, long-running) ────────────┐
+ │ every 3s: since = watermark − overlap                         │
+ │   page 1 … n  (cursor) ──► GET /payments/changes   [psp-polling queue, rate-limited]
+ │   for each final change ──► signal payment-<clientReference>.providerUpdate
+ │   watermark = newest updatedAt seen (only after a complete pass)
+ │ continue-as-new every 500 passes                              │
+ └───────────────────────────────────────────────────────────────┘
+```
+
+Measured on this demo with the same load (20 payments settling within 5–45 s, 20 % provider 503s):
+
+| Mode | Provider calls after creating the payments | |
+|---|---|---|
+| `per-payment` | **143** status calls | |
+| `bulk` | **18** feed calls + **12** fallback status calls = **30** | about 80 % fewer |
+
+The fallback calls are payments that settled after the 30 s fallback delay; with a real provider
+the fallback would be minutes, not seconds. In bulk mode, provider calls grow with the number of
+pages of changes, not with the number of payments waiting.
+
+Switch with `demo.polling.mode` (`per-payment` | `bulk`):
+
+```bash
+./mvnw spring-boot:run -Dspring-boot.run.arguments=--demo.polling.mode=bulk
+curl -s localhost:8080/fake-psp/stats                       # provider calls per endpoint
+temporal workflow query -w psp-sync --type status           # watermark, passes, changes seen, signalled
+```
+
+Starting in `per-payment` mode stops a `psp-sync` workflow left over from a bulk-mode run, since it lives in Temporal rather than in the app.
+
 Everything runs in one app so the demo is self-contained: a **fake provider** (`/fake-psp`) and a
 **fake merchant** (`/fake-merchant/webhook`) live alongside the real code and are called over HTTP.
 
@@ -103,7 +144,12 @@ Things to try:
 - `PaymentTrackingWorkflowTest` runs the real workflow against Temporal's in-memory time-skipping
   test server (minutes of timers pass in milliseconds) with mocked activities: submission (success,
   transient errors, rejection, provider unreachable), success after several polls, decline, expiry,
-  provider outage, already-finalized, and merchant outage.
+  provider outage, already-finalized, merchant outage, and bulk-mode signals (result pushed before
+  any poll, duplicate signals, fallback poll when the feed stays silent).
+- `PspSyncWorkflowTest`: the bulk sync reads every page, then moves the watermark (with overlap);
+  a failed pass leaves the watermark in place so nothing is skipped; continue-as-new carries state.
+- `BulkPollingIntegrationTest`: 12 payments in bulk mode settle through the changes feed over real
+  HTTP with **zero** per-payment status calls, across multiple pages.
 - `PendingPaymentStarterTest`: a payment saved without a workflow gets one started, exactly once.
 - `PaymentActivitiesImplTest`: DB activities are idempotent and fail loudly for unknown payments.
 
@@ -126,6 +172,11 @@ and the Hibernate schema validation are exercised on every build.
 | Merchant endpoint down | Webhook activity retries with backoff for up to 1 day, independently of the email. The event id (`<paymentId>:<status>`) is stable so merchants can de-duplicate; payload is HMAC-SHA256 signed (`X-Signature`). |
 | Payments pending for days | `Workflow.continueAsNew` every N polls keeps event history small; deadline and backoff carry over. |
 | Changing config | Polling settings are passed in as workflow input, so redeploying with new values doesn't break replay of running workflows. |
+| Bulk feed: missed changes | Each pass re-reads from `watermark − overlap` (30 s) to catch changes the provider commits late or stamps with a skewed clock. The watermark only moves after every page of a pass was read; a failed pass is simply repeated. |
+| Bulk feed: duplicates | Overlap and retries re-deliver changes. Harmless: a payment workflow acts on the first final update, and signalling a completed workflow is ignored. |
+| Bulk feed: many changes at once | Cursor paging on `(updatedAt, reference)` stays stable even when hundreds of changes share a timestamp, which a plain "since" timestamp can't. |
+| Bulk feed: one sync worker | Fixed workflow ID `psp-sync`: every app instance tries to start it, exactly one runs, and it survives instance restarts. |
+| Bulk feed down | Payments fall back to their own (slow) polling, so a broken feed delays results instead of losing them. |
 
 ### Before production
 
@@ -133,5 +184,6 @@ and the Hibernate schema validation are exercised on every build.
 - Use realistic polling values, e.g. initial 10s, max 10m, timeout 24h–72h depending on the payment method.
 - On expiry, try to cancel the payment at the provider and keep a reconciliation job against settlement reports.
 - Turn "Giving up on … notification" into an alert or dead-letter table.
-- If the provider offers a bulk "changed since T" endpoint, poll that once for everyone and signal the matching workflows, which cuts API calls dramatically.
+- Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay; this demo assumes a clean start.
+- For very large change volumes, signal in batches or with `SignalWithStart`, and size `page-size` / `sync-interval` against the provider's rate limit.
 - Store the merchant webhook secret per merchant, in a secret manager.

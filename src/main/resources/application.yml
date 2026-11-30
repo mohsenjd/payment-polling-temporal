@@ -44,12 +44,26 @@ demo:
     interval: 30s
     grace: 30s
   polling:                     # short values so the demo is quick to watch; see README for production values
+    # per-payment: every payment workflow polls the provider itself
+    # bulk:        one psp-sync workflow reads the provider's "changed since" feed and signals payment
+    #              workflows; their own polling becomes a slow fallback (bulk.fallback)
+    mode: per-payment
     initial-interval: 2s
     backoff-coefficient: 1.5
     max-interval: 15s
     timeout: 3m
     polls-before-continue-as-new: 100
     psp-max-requests-per-second: 20
+    bulk:
+      sync-interval: 3s
+      overlap: 30s             # re-read this far behind the watermark each pass (late commits, clock skew)
+      page-size: 100
+      initial-lookback: 5m     # where a brand-new psp-sync workflow starts reading
+      passes-before-continue-as-new: 500
+      fallback:                # safety net if the feed misses something
+        first-poll-delay: 30s
+        initial-interval: 30s
+        max-interval: 2m
 
 management:
   health:

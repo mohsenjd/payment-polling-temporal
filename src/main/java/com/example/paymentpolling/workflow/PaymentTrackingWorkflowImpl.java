@@ -58,6 +58,8 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
                     .build());
 
     private boolean checkNowRequested;
+    private PspPaymentResponse pushedUpdate;
+    private int providerUpdates;
     private String phase = "STARTING";
     private int polls;
     private int pollErrors;
@@ -80,9 +82,25 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
             }
         }
 
+        // First run: wait firstPollDelay (0 in per-payment mode). After continue-as-new: poll right away.
+        long wait = in.pollsSoFar() == 0 && in.nextIntervalMs() == 0 ? cfg.firstPollDelayMs() : 0;
         while (true) {
-            PspPaymentResponse res = poll(pspReference);
-            pollsThisRun++;
+            if (wait > 0 && now() < deadline) {
+                long sleep = Math.min(wait, deadline - now());
+                nextPollAtMs = now() + sleep;
+                // Durable timer that wakes up early on checkNow() or on an update from the changes feed.
+                Workflow.await(Duration.ofMillis(sleep), () -> checkNowRequested || pushedUpdate != null);
+                checkNowRequested = false;
+            }
+
+            PspPaymentResponse res;
+            if (pushedUpdate != null) {
+                res = pushedUpdate; // learned from the bulk feed: no need to call the provider
+                pushedUpdate = null;
+            } else {
+                res = poll(pspReference);
+                pollsThisRun++;
+            }
 
             if (res != null && res.status().isFinal()) {
                 PaymentStatus status = switch (res.status()) {
@@ -105,11 +123,7 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
                 Workflow.continueAsNew(in.continueWith(pspReference, deadline, interval, polls));
             }
 
-            long sleep = Math.min(interval, deadline - now());
-            nextPollAtMs = now() + sleep;
-            // Durable timer that also wakes up early on a checkNow() signal.
-            Workflow.await(Duration.ofMillis(sleep), () -> checkNowRequested);
-            checkNowRequested = false;
+            wait = interval;
             interval = Math.min((long) (interval * cfg.backoffCoefficient()), cfg.maxIntervalMs());
         }
     }
@@ -202,8 +216,17 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
     }
 
     @Override
+    public void providerUpdate(PspPaymentResponse update) {
+        providerUpdates++;
+        lastPspStatus = update.status().name();
+        if (update.status().isFinal()) {
+            pushedUpdate = update; // non-final updates change nothing for us; keep waiting
+        }
+    }
+
+    @Override
     public TrackingProgress progress() {
-        return new TrackingProgress(phase, polls, pollErrors, lastPspStatus,
+        return new TrackingProgress(phase, polls, pollErrors, providerUpdates, lastPspStatus,
                 nextPollAtMs == 0 ? null : Instant.ofEpochMilli(nextPollAtMs).toString());
     }
 

@@ -9,7 +9,9 @@ import static org.mockito.Mockito.*;
 import com.example.paymentpolling.payment.PaymentStatus;
 import com.example.paymentpolling.psp.PspPaymentResponse;
 import com.example.paymentpolling.psp.PspStatus;
+import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowOptions;
+import io.temporal.client.WorkflowStub;
 import io.temporal.failure.ApplicationFailure;
 import io.temporal.testing.TestWorkflowEnvironment;
 import io.temporal.worker.Worker;
@@ -26,7 +28,7 @@ import org.junit.jupiter.api.Test;
  */
 class PaymentTrackingWorkflowTest {
 
-    private static final PollingConfig FAST = new PollingConfig(
+    private static final PollingConfig FAST = new PollingConfig(0,
             Duration.ofSeconds(2).toMillis(), 2.0, Duration.ofSeconds(30).toMillis(),
             Duration.ofMinutes(5).toMillis(), 1000);
 
@@ -189,6 +191,70 @@ class PaymentTrackingWorkflowTest {
 
         verify(psp, never()).fetchStatus(anyString());
         verify(payments).finalizePayment(id, PaymentStatus.EXPIRED, "Could not submit to provider before deadline");
+    }
+
+    // --- bulk mode: updates pushed by the changes feed ---
+
+    /** Bulk-mode schedule: first own poll only after 60s. */
+    private static final PollingConfig BULK = new PollingConfig(Duration.ofSeconds(60).toMillis(),
+            Duration.ofSeconds(60).toMillis(), 2.0, Duration.ofMinutes(5).toMillis(), Duration.ofMinutes(30).toMillis(), 1000);
+
+    @Test
+    void pushedFinalUpdateCompletesWithoutAnyPoll() throws Exception {
+        when(psp.createPayment(anyString(), any(), anyString())).thenReturn("psp_bulk");
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+        String id = UUID.randomUUID().toString();
+        PaymentTrackingWorkflow wf = stub(id);
+        WorkflowClient.start(wf::track, new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, 0, 0, 0));
+
+        env.sleep(Duration.ofSeconds(5)); // well before the first fallback poll
+        wf.providerUpdate(status(PspStatus.PROCESSING)); // non-final: ignored
+        wf.providerUpdate(declined());
+        WorkflowStub.fromTyped(wf).getResult(Void.class);
+
+        verify(psp, never()).fetchStatus(anyString());
+        verify(payments).finalizePayment(id, PaymentStatus.FAILED, "insufficient_funds");
+        verify(notifications).notifyMerchant(id);
+    }
+
+    @Test
+    void duplicatePushedUpdatesAreHarmless() throws Exception {
+        when(psp.createPayment(anyString(), any(), anyString())).thenReturn("psp_dup");
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+        String id = UUID.randomUUID().toString();
+        PaymentTrackingWorkflow wf = stub(id);
+        WorkflowClient.start(wf::track, new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, 0, 0, 0));
+
+        env.sleep(Duration.ofSeconds(1));
+        wf.providerUpdate(status(PspStatus.SUCCEEDED));
+        wf.providerUpdate(status(PspStatus.SUCCEEDED)); // overlap re-delivery in the same pass
+        WorkflowStub.fromTyped(wf).getResult(Void.class);
+
+        verify(payments, times(1)).finalizePayment(id, PaymentStatus.SUCCEEDED, null);
+        verify(notifications, times(1)).notifyMerchant(id);
+    }
+
+    @Test
+    void fallsBackToOwnPollingWhenFeedStaysSilent() {
+        when(psp.createPayment(anyString(), any(), anyString())).thenReturn("psp_quiet");
+        when(psp.fetchStatus("psp_quiet")).thenReturn(status(PspStatus.SUCCEEDED));
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+        String id = UUID.randomUUID().toString();
+
+        long start = env.currentTimeMillis();
+        stub(id).track(new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, 0, 0, 0));
+
+        assertThat(env.currentTimeMillis() - start).isGreaterThanOrEqualTo(BULK.firstPollDelayMs());
+        verify(psp, times(1)).fetchStatus("psp_quiet");
+        verify(payments).finalizePayment(id, PaymentStatus.SUCCEEDED, null);
+    }
+
+    private PaymentTrackingWorkflow stub(String paymentId) {
+        return env.getWorkflowClient().newWorkflowStub(PaymentTrackingWorkflow.class,
+                WorkflowOptions.newBuilder()
+                        .setWorkflowId("payment-" + paymentId)
+                        .setTaskQueue(TaskQueues.PAYMENT_WORKFLOWS)
+                        .build());
     }
 
     private String runFresh() {
