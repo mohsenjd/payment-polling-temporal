@@ -33,6 +33,11 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
             """)
     int setPspReferenceIfMissing(@Param("id") UUID id, @Param("ref") String pspReference);
 
+    long countByStatus(PaymentStatus status);
+
+    @Query("select min(p.createdAt) from Payment p where p.status = com.example.paymentpolling.payment.PaymentStatus.PENDING")
+    Instant oldestPendingCreatedAt();
+
     /** Payments saved but never submitted to the provider: candidates for the workflow starter to (re)start. */
     List<Payment> findTop100ByStatusAndPspReferenceIsNullAndCreatedAtBeforeOrderByCreatedAt(PaymentStatus status, Instant before);
 }

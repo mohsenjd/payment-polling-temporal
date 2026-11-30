@@ -1,6 +1,8 @@
 package com.example.paymentpolling.payment;
 
+import com.example.paymentpolling.config.NotificationProperties;
 import com.example.paymentpolling.config.PollingProperties;
+import com.example.paymentpolling.metrics.PaymentMetrics;
 import com.example.paymentpolling.workflow.PaymentTrackingWorkflow;
 import com.example.paymentpolling.workflow.TaskQueues;
 import com.example.paymentpolling.workflow.TrackPaymentInput;
@@ -28,17 +30,22 @@ public class PaymentService {
     private final PaymentRepository payments;
     private final WorkflowClient workflowClient;
     private final PollingProperties polling;
+    private final NotificationProperties notifications;
+    private final PaymentMetrics metrics;
     private final String defaultCallbackUrl;
     private final Duration startTimeout;
     private final ScheduledExecutorService deadlines = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().name("workflow-start-deadline").daemon().factory());
 
     public PaymentService(PaymentRepository payments, WorkflowClient workflowClient, PollingProperties polling,
+                          NotificationProperties notifications, PaymentMetrics metrics,
                           @Value("${demo.default-merchant-callback-url}") String defaultCallbackUrl,
                           @Value("${demo.workflow-start-timeout:3s}") Duration startTimeout) {
         this.payments = payments;
         this.workflowClient = workflowClient;
         this.polling = polling;
+        this.notifications = notifications;
+        this.metrics = metrics;
         this.defaultCallbackUrl = defaultCallbackUrl;
         this.startTimeout = startTimeout;
     }
@@ -55,6 +62,7 @@ public class PaymentService {
         String callback = Optional.ofNullable(req.merchantCallbackUrl()).filter(s -> !s.isBlank()).orElse(defaultCallbackUrl);
         Payment payment = payments.save(new Payment(req.merchantId(), req.amount(), req.currency().toUpperCase(),
                 req.customerEmail(), callback));
+        metrics.paymentCreated();
         try {
             startTracking(payment);
         } catch (RuntimeException e) {
@@ -79,7 +87,8 @@ public class PaymentService {
         // which would stall the API. Fail fast instead; PendingPaymentStarter picks it up later.
         try (Context.CancellableContext ctx = Context.current().withDeadlineAfter(startTimeout.toMillis(), TimeUnit.MILLISECONDS, deadlines)) {
             ctx.call(() -> WorkflowClient.start(workflow::track,
-                    TrackPaymentInput.start(payment.getId(), payment.getAmount(), payment.getCurrency(), polling.toConfig())));
+                    TrackPaymentInput.start(payment.getId(), payment.getAmount(), payment.getCurrency(), polling.toConfig(),
+                            notifications.toPolicy())));
             log.info("Tracking workflow started for payment {}", payment.getId());
             return true;
         } catch (WorkflowExecutionAlreadyStarted e) {

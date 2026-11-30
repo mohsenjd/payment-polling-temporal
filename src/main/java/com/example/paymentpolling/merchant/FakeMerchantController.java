@@ -25,6 +25,7 @@ public class FakeMerchantController {
     private final List<MerchantNotification> received = new CopyOnWriteArrayList<>();
     private final Map<String, Boolean> seenEventIds = new ConcurrentHashMap<>();
     private final double failureRate;
+    private volatile boolean outage;
 
     public FakeMerchantController(@Value("${demo.merchant.fake-failure-rate:0.4}") double failureRate) {
         this.failureRate = failureRate;
@@ -33,6 +34,10 @@ public class FakeMerchantController {
     @PostMapping("/webhook")
     public ResponseEntity<Void> receive(@RequestHeader("X-Signature") String signature,
                                         @RequestBody MerchantNotification event) {
+        if (outage) {
+            log.info("[fake-merchant] outage: rejecting event {}", event.eventId());
+            return ResponseEntity.status(503).build();
+        }
         if (ThreadLocalRandom.current().nextDouble() < failureRate) {
             log.info("[fake-merchant] simulating 500 for event {}", event.eventId());
             return ResponseEntity.internalServerError().build();
@@ -45,6 +50,14 @@ public class FakeMerchantController {
             log.info("[fake-merchant] duplicate event {} ignored", event.eventId());
         }
         return ResponseEntity.ok().build();
+    }
+
+    /** Simulate the merchant's endpoint being down: every delivery fails until switched off again. */
+    @PostMapping("/outage")
+    public Map<String, Boolean> outage(@RequestParam boolean down) {
+        outage = down;
+        log.info("[fake-merchant] outage {}", down ? "ON" : "OFF");
+        return Map.of("down", down);
     }
 
     @GetMapping("/webhook")

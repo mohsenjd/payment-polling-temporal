@@ -40,6 +40,9 @@ demo:
   email:
     mode: log                  # log | smtp
     from: payments@example.com
+  notifications:
+    retry-window: 1d           # customer email / merchant webhook retry this long, then become a dead letter
+    max-interval: 10m
   starter:                     # PendingPaymentStarter: restarts workflows that failed to start
     interval: 30s
     grace: 30s
@@ -66,6 +69,13 @@ demo:
         max-interval: 2m
 
 management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics, prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
   health:
     mail:
       enabled: false           # SMTP is optional in this demo (email mode "log" needs no mail server)

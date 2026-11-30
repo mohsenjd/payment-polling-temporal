@@ -90,9 +90,12 @@ and wires the database connection automatically:
 | Postgres 17 | `localhost:5433`, db/user/password `payments` (5432 is left free for a local install) |
 | Temporal (dev server) | `localhost:7233`, UI http://localhost:8233 |
 | Mailpit | SMTP `localhost:1025`, UI http://localhost:8025 |
+| Prometheus | http://localhost:9090 (scrapes the app, evaluates the alert rules) |
 
 Containers keep running (and keep their data in named volumes) after the app stops.
 `docker compose down` stops them; `docker compose down -v` also wipes the data.
+Spring Boot only runs `docker compose up` when nothing is running yet, so after pulling a change
+that adds a service, run `docker compose up -d` once yourself.
 The schema is managed by Flyway (`src/main/resources/db/migration`); Hibernate only validates it.
 
 Emails are logged by default. To send them to Mailpit instead:
@@ -131,6 +134,73 @@ Things to try:
 - **`docker compose stop temporal`, create a payment, `docker compose start temporal`.** The API still answers `201` in ~3s with a PENDING payment that has no provider reference; within ~30s `PendingPaymentStarter` logs `Recovered payment …` and the payment is submitted and tracked normally.
 - Watch the logs for `simulating 503` (provider) and `simulating 500` (merchant) and the retries that follow.
 - Look at the data: `docker compose exec postgres psql -U payments -c 'select amount, status, psp_reference, failure_reason from payments'`.
+- **Take the merchant down and follow the alert**, see [Dead letters](#dead-letters).
+
+## Metrics and alerts
+
+`GET /actuator/prometheus` exposes three kinds of metrics, and Prometheus in `docker-compose.yml`
+scrapes them every 5 s:
+
+| Metric | What it tells you |
+|---|---|
+| `payments_accepted_total`, `payments_finalized_total{status}` | Throughput and outcome mix (SUCCEEDED / FAILED / EXPIRED) |
+| `payment_time_to_final_seconds{status}` (histogram) | How long customers wait for a result; p50/p95/p99 |
+| `payments_pending`, `payments_pending_oldest_age_seconds` | Backlog, and whether tracking is stuck |
+| `notifications_attempts_total{channel,outcome}` | Email and webhook delivery attempts, including failed ones that will be retried |
+| `dead_letters_open{channel}`, `dead_letters_recorded_total`, `dead_letters_replays_total{outcome}` | Notifications that gave up, and what happened to them |
+| `psp_sync_pages_total`, `psp_sync_changes_total`, `psp_sync_signalled_total` | Bulk-mode feed activity |
+| `http_client_requests_seconds{uri,outcome}` | Every provider and merchant call, timed by Spring automatically |
+| `temporal_*` | Temporal SDK: workflow/activity latency, failures, task slots, schedule-to-start (worker saturation) |
+
+Business metrics are recorded in activities and application code, never in workflow code:
+workflow code re-runs on replay, so counting there would double-count. All counters are
+registered at 0 on startup so `rate()`/`increase()` work before the first event.
+
+Alert rules (`ops/prometheus/alerts.yml`, checked with `promtool`), visible at http://localhost:9090/alerts:
+
+| Alert | Fires when |
+|---|---|
+| `PaymentAppDown` | the app can't be scraped for 1 min |
+| `NotificationDeadLettered` | any dead letter is open for 1 min (description says how to replay/resolve) |
+| `PaymentTrackingStuck` | the oldest pending payment is older than 15 min, i.e. past the polling timeout |
+| `PaymentsExpiring` | a payment expired without a final provider status in the last 15 min (needs reconciliation) |
+| `ProviderErrorRateHigh` | more than 25 % of provider calls fail for 5 min |
+
+## Dead letters
+
+When a customer email or merchant webhook is still failing at the end of its retry window
+(`demo.notifications.retry-window`, 1 day by default), the workflow records it in the
+`dead_letters` table instead of failing or silently dropping it. The payment itself is already
+final; only the notification is parked.
+
+```bash
+curl -s 'localhost:8080/api/admin/dead-letters?status=OPEN'          # what needs attention
+curl -s -X POST localhost:8080/api/admin/dead-letters/<id>/replay    # durable re-send, 202
+curl -s -X POST localhost:8080/api/admin/dead-letters/<id>/resolve \
+  -H 'Content-Type: application/json' -d '{"note":"merchant confirmed via support"}'
+```
+
+- A replay runs as its own workflow (`dead-letter-replay-<id>`) with the same retries as the
+  original attempt, so a merchant that is still down doesn't lose the replay either. A second
+  replay while one is running gets `409`.
+- The merchant receives the same event id as the original attempt, so it can de-duplicate.
+- Status goes `OPEN` → `REPLAYED` (delivered) or `RESOLVED` (closed by a person, with a note).
+  A replay that gives up again keeps it `OPEN` with the new error and a higher `replay_attempts`.
+- At most one open dead letter per payment and channel (partial unique index), which also makes
+  recording it idempotent.
+
+Try it with a short retry window:
+
+```bash
+./mvnw spring-boot:run -Dspring-boot.run.arguments="--demo.notifications.retry-window=20s --demo.notifications.max-interval=4s"
+curl -s -X POST 'localhost:8080/fake-merchant/outage?down=true'      # merchant endpoint down
+# create a payment as above; ~20 s after it settles, the webhook is dead-lettered and
+# NotificationDeadLettered fires in Prometheus a minute later
+curl -s -X POST 'localhost:8080/fake-merchant/outage?down=false'     # merchant back
+# replay it: the merchant gets the event once, the dead letter is REPLAYED, the alert clears
+```
+
+The admin endpoints are unauthenticated in this demo; put them behind auth in production.
 
 ## Tests
 
@@ -152,6 +222,11 @@ Things to try:
   HTTP with **zero** per-payment status calls, across multiple pages.
 - `PendingPaymentStarterTest`: a payment saved without a workflow gets one started, exactly once.
 - `PaymentActivitiesImplTest`: DB activities are idempotent and fail loudly for unknown payments.
+- `NotificationReplayWorkflowTest`: a replay that succeeds closes the dead letter; one that gives up
+  again keeps it open with the new error.
+- `DeadLetterAndMetricsIntegrationTest`: merchant down → dead letter → replay through the admin API →
+  delivered exactly once; manual resolve; and the Prometheus endpoint exposes the business,
+  HTTP client and Temporal SDK metrics.
 
 Every Spring test runs on real Postgres 17 (same image as docker-compose), so the Flyway migrations
 and the Hibernate schema validation are exercised on every build.
@@ -170,6 +245,8 @@ and the Hibernate schema validation are exercised on every build.
 | Applying status twice | `PaymentRepository.finalizeIfPending` only updates rows still `PENDING`; notifications are only sent by the call that made the change. A 0-row update for a payment that doesn't exist fails the workflow loudly instead of being treated as "already done". |
 | Provider rejects the payment | 4xx (except 408/429) on create is non-retryable → payment `FAILED` with the provider's reason. Provider unreachable until the deadline → `EXPIRED` (unknown outcome, flag for reconciliation). |
 | Merchant endpoint down | Webhook activity retries with backoff for up to 1 day, independently of the email. The event id (`<paymentId>:<status>`) is stable so merchants can de-duplicate; payload is HMAC-SHA256 signed (`X-Signature`). |
+| Notification still failing after its retry window | Recorded as a dead letter (alerted on), replayable as a durable workflow or resolvable by hand; never silently dropped, and it doesn't fail the payment. |
+| Metric names | Prometheus' Java client strips a trailing `_created` (reserved by OpenMetrics), so a counter named `payments.created` would be published as `payments_total`; hence `payments.accepted` and `dead.letters.recorded`. |
 | Payments pending for days | `Workflow.continueAsNew` every N polls keeps event history small; deadline and backoff carry over. |
 | Changing config | Polling settings are passed in as workflow input, so redeploying with new values doesn't break replay of running workflows. |
 | Bulk feed: missed changes | Each pass re-reads from `watermark − overlap` (30 s) to catch changes the provider commits late or stamps with a skewed clock. The watermark only moves after every page of a pass was read; a failed pass is simply repeated. |
@@ -183,7 +260,8 @@ and the Hibernate schema validation are exercised on every build.
 - Run Temporal as a proper cluster (or Temporal Cloud) instead of the dev server.
 - Use realistic polling values, e.g. initial 10s, max 10m, timeout 24h–72h depending on the payment method.
 - On expiry, try to cancel the payment at the provider and keep a reconciliation job against settlement reports.
-- Turn "Giving up on … notification" into an alert or dead-letter table.
+- Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty) and add a Grafana dashboard.
+- Protect `/api/admin/**` and `/actuator/**`.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay; this demo assumes a clean start.
 - For very large change volumes, signal in batches or with `SignalWithStart`, and size `page-size` / `sync-interval` against the provider's rate limit.
 - Store the merchant webhook secret per merchant, in a secret manager.

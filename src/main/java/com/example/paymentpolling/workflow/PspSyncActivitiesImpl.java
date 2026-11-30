@@ -1,5 +1,6 @@
 package com.example.paymentpolling.workflow;
 
+import com.example.paymentpolling.metrics.PaymentMetrics;
 import com.example.paymentpolling.payment.PaymentService;
 import com.example.paymentpolling.psp.PspChange;
 import com.example.paymentpolling.psp.PspChangesPage;
@@ -21,10 +22,12 @@ public class PspSyncActivitiesImpl implements PspSyncActivities {
 
     private final PspClient psp;
     private final WorkflowClient workflowClient;
+    private final PaymentMetrics metrics;
 
-    public PspSyncActivitiesImpl(PspClient psp, WorkflowClient workflowClient) {
+    public PspSyncActivitiesImpl(PspClient psp, WorkflowClient workflowClient, PaymentMetrics metrics) {
         this.psp = psp;
         this.workflowClient = workflowClient;
+        this.metrics = metrics;
     }
 
     @Override
@@ -38,6 +41,7 @@ public class PspSyncActivitiesImpl implements PspSyncActivities {
                 signalled++;
             }
         }
+        metrics.syncPage(page.items().size(), signalled);
         if (!page.items().isEmpty()) {
             log.info("Changes feed: {} changes, {} payment workflows signalled", page.items().size(), signalled);
         }

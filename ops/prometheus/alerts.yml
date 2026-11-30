@@ -1,0 +1,49 @@
+groups:
+  - name: payment-polling
+    rules:
+      - alert: PaymentAppDown
+        expr: up{job="payment-polling"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "payment-polling is not being scraped"
+          description: "No workers are polling the provider or sending notifications."
+
+      - alert: NotificationDeadLettered
+        expr: sum by (channel) (dead_letters_open) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} {{ $labels.channel }} notification(s) gave up"
+          description: >-
+            Retries are exhausted. List: GET /api/admin/dead-letters?status=OPEN.
+            Replay (POST /api/admin/dead-letters/{id}/replay) once the endpoint is healthy,
+            or resolve by hand (POST /api/admin/dead-letters/{id}/resolve).
+
+      - alert: PaymentTrackingStuck
+        # Set above your polling timeout: a pending payment older than that means tracking itself is broken.
+        expr: payments_pending_oldest_age_seconds > 900
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Oldest pending payment is {{ $value | humanizeDuration }} old"
+          description: "Workflows are not finalizing payments: check Temporal, workers and PendingPaymentStarter logs."
+
+      - alert: PaymentsExpiring
+        expr: increase(payments_finalized_total{status="EXPIRED"}[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Payments expired without a final provider status"
+          description: "Outcome unknown: reconcile these against the provider's settlement report."
+
+      - alert: ProviderErrorRateHigh
+        # Provider calls are those to .../payments...; the regex must match the whole uri label
+        # (it includes the base path). With a real provider, filtering on client_name="<provider host>" is simpler.
+        expr: |
+          sum(rate(http_client_requests_seconds_count{uri=~".*/payments.*", outcome!="SUCCESS"}[5m]))
+            / sum(rate(http_client_requests_seconds_count{uri=~".*/payments.*"}[5m])) > 0.25
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of provider calls are failing"
+          description: "Activities retry, but sustained errors delay payment results and eat into the rate limit."

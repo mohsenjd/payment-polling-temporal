@@ -1,0 +1,14 @@
+package com.example.paymentpolling.workflow;
+
+import com.example.paymentpolling.deadletter.NotificationChannel;
+import io.temporal.activity.ActivityInterface;
+
+@ActivityInterface
+public interface DeadLetterActivities {
+    /** Records (or refreshes) the open dead letter for this payment and channel. Idempotent. Returns its id. */
+    String recordDeadLetter(String paymentId, NotificationChannel channel, String error);
+
+    void markReplayed(String deadLetterId);
+
+    void markReplayFailed(String deadLetterId, String error);
+}

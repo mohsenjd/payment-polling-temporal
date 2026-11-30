@@ -10,13 +10,16 @@ import java.util.UUID;
  * original deadline and backoff position.
  */
 public record TrackPaymentInput(String paymentId, BigDecimal amount, String currency, String pspReference,
-                                PollingConfig config, long deadlineEpochMs, long nextIntervalMs, int pollsSoFar) {
+                                PollingConfig config, NotificationPolicy notifications,
+                                long deadlineEpochMs, long nextIntervalMs, int pollsSoFar) {
 
-    public static TrackPaymentInput start(UUID paymentId, BigDecimal amount, String currency, PollingConfig config) {
-        return new TrackPaymentInput(paymentId.toString(), amount, currency, null, config, 0, 0, 0);
+    public static TrackPaymentInput start(UUID paymentId, BigDecimal amount, String currency, PollingConfig config,
+                                          NotificationPolicy notifications) {
+        return new TrackPaymentInput(paymentId.toString(), amount, currency, null, config, notifications, 0, 0, 0);
     }
 
     TrackPaymentInput continueWith(String pspReference, long deadlineEpochMs, long nextIntervalMs, int pollsSoFar) {
-        return new TrackPaymentInput(paymentId, amount, currency, pspReference, config, deadlineEpochMs, nextIntervalMs, pollsSoFar);
+        return new TrackPaymentInput(paymentId, amount, currency, pspReference, config, notifications, deadlineEpochMs,
+                nextIntervalMs, pollsSoFar);
     }
 }

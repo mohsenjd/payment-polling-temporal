@@ -1,5 +1,6 @@
 package com.example.paymentpolling.workflow;
 
+import com.example.paymentpolling.deadletter.NotificationChannel;
 import com.example.paymentpolling.payment.PaymentStatus;
 import com.example.paymentpolling.psp.PspPaymentResponse;
 import io.temporal.activity.ActivityOptions;
@@ -44,18 +45,14 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
                     .setStartToCloseTimeout(Duration.ofSeconds(10))
                     .build()); // default retry policy: retry until it works (DB blips)
 
-    /** Merchant endpoints go down; keep trying with backoff for up to a day. */
-    private final NotificationActivities notifications = Workflow.newActivityStub(NotificationActivities.class,
+    private final DeadLetterActivities deadLetters = Workflow.newActivityStub(DeadLetterActivities.class,
             ActivityOptions.newBuilder()
-                    .setTaskQueue(TaskQueues.NOTIFICATIONS)
-                    .setStartToCloseTimeout(Duration.ofSeconds(15))
-                    .setScheduleToCloseTimeout(Duration.ofDays(1))
-                    .setRetryOptions(RetryOptions.newBuilder()
-                            .setInitialInterval(Duration.ofSeconds(2))
-                            .setBackoffCoefficient(2.0)
-                            .setMaximumInterval(Duration.ofMinutes(10))
-                            .build())
+                    .setTaskQueue(TaskQueues.PAYMENT_WORKFLOWS)
+                    .setStartToCloseTimeout(Duration.ofSeconds(10))
                     .build());
+
+    /** Merchant endpoints go down: keep trying with backoff for the policy's window (1 day by default), then dead-letter. */
+    private NotificationPolicy notificationPolicy;
 
     private boolean checkNowRequested;
     private PspPaymentResponse pushedUpdate;
@@ -69,6 +66,7 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
     @Override
     public void track(TrackPaymentInput in) {
         PollingConfig cfg = in.config();
+        notificationPolicy = in.notifications();
         long deadline = in.deadlineEpochMs() > 0 ? in.deadlineEpochMs() : now() + cfg.timeoutMs();
         long interval = in.nextIntervalMs() > 0 ? in.nextIntervalMs() : cfg.initialIntervalMs();
         polls = in.pollsSoFar();
@@ -194,19 +192,24 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
         phase = "NOTIFYING";
         // Independent side effects run in parallel and retry independently:
         // a down merchant endpoint never delays or repeats the customer email.
+        NotificationActivities notifications = Notifications.stub(notificationPolicy);
         Promise<Void> email = Async.procedure(notifications::sendCustomerEmail, paymentId);
         Promise<Void> merchant = Async.procedure(notifications::notifyMerchant, paymentId);
-        awaitQuietly(email, "customer email", paymentId);
-        awaitQuietly(merchant, "merchant webhook", paymentId);
+        awaitOrDeadLetter(email, NotificationChannel.CUSTOMER_EMAIL, paymentId);
+        awaitOrDeadLetter(merchant, NotificationChannel.MERCHANT_WEBHOOK, paymentId);
         phase = "DONE";
     }
 
-    private void awaitQuietly(Promise<Void> p, String what, String paymentId) {
+    /**
+     * Retries exhausted: park the notification in the dead-letter table (alerted on via the
+     * dead_letters_open metric) for replay or manual resolution, instead of failing the payment workflow.
+     */
+    private void awaitOrDeadLetter(Promise<Void> p, NotificationChannel channel, String paymentId) {
         try {
             p.get();
         } catch (ActivityFailure e) {
-            // Retries exhausted. In production: raise an alert / write to a dead-letter table for manual replay.
-            log.error("Giving up on {} for payment {}: {}", what, paymentId, e.getCause().getMessage());
+            log.error("Giving up on {} for payment {}; dead-lettering it", channel, paymentId);
+            deadLetters.recordDeadLetter(paymentId, channel, Notifications.describe(e));
         }
     }
 

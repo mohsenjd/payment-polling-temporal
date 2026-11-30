@@ -3,9 +3,11 @@ package com.example.paymentpolling.workflow;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
+import com.example.paymentpolling.deadletter.NotificationChannel;
 import com.example.paymentpolling.payment.PaymentStatus;
 import com.example.paymentpolling.psp.PspPaymentResponse;
 import com.example.paymentpolling.psp.PspStatus;
@@ -38,6 +40,11 @@ class PaymentTrackingWorkflowTest {
     private PspActivities psp;
     private PaymentActivities payments;
     private NotificationActivities notifications;
+    private DeadLetterActivities deadLetters;
+
+    /** Production default: retry notifications for a day before dead-lettering. */
+    private static final NotificationPolicy NOTIFY = new NotificationPolicy(Duration.ofDays(1).toMillis(),
+            Duration.ofMinutes(10).toMillis());
 
     @BeforeEach
     void setUp() {
@@ -49,7 +56,8 @@ class PaymentTrackingWorkflowTest {
         payments = mock(PaymentActivities.class, withSettings().withoutAnnotations());
         notifications = mock(NotificationActivities.class, withSettings().withoutAnnotations());
 
-        wf.registerActivitiesImplementations(payments);
+        deadLetters = mock(DeadLetterActivities.class, withSettings().withoutAnnotations());
+        wf.registerActivitiesImplementations(payments, deadLetters);
         env.newWorker(TaskQueues.PSP_POLLING).registerActivitiesImplementations(psp);
         env.newWorker(TaskQueues.NOTIFICATIONS).registerActivitiesImplementations(notifications);
         env.start();
@@ -129,10 +137,23 @@ class PaymentTrackingWorkflowTest {
         when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
         doThrow(new RuntimeException("merchant 500")).when(notifications).notifyMerchant(anyString());
 
-        String id = run("psp_6"); // retries for the full schedule-to-close (1 day, skipped), then gives up
+        String id = run("psp_6"); // retries for the full retry window (1 day, skipped), then gives up
 
         verify(notifications).sendCustomerEmail(id);
         verify(notifications, atLeast(2)).notifyMerchant(id);
+        // parked for replay instead of failing the workflow; the email is not dead-lettered
+        verify(deadLetters).recordDeadLetter(eq(id), eq(NotificationChannel.MERCHANT_WEBHOOK), contains("merchant 500"));
+        verify(deadLetters, never()).recordDeadLetter(anyString(), eq(NotificationChannel.CUSTOMER_EMAIL), anyString());
+    }
+
+    @Test
+    void successfulNotificationsCreateNoDeadLetters() {
+        when(psp.fetchStatus("psp_7")).thenReturn(status(PspStatus.SUCCEEDED));
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+
+        run("psp_7");
+
+        verifyNoInteractions(deadLetters);
     }
 
     // --- submission step (first run, no provider reference yet) ---
@@ -205,7 +226,7 @@ class PaymentTrackingWorkflowTest {
         when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
         String id = UUID.randomUUID().toString();
         PaymentTrackingWorkflow wf = stub(id);
-        WorkflowClient.start(wf::track, new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, 0, 0, 0));
+        WorkflowClient.start(wf::track, new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, NOTIFY, 0, 0, 0));
 
         env.sleep(Duration.ofSeconds(5)); // well before the first fallback poll
         wf.providerUpdate(status(PspStatus.PROCESSING)); // non-final: ignored
@@ -223,7 +244,7 @@ class PaymentTrackingWorkflowTest {
         when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
         String id = UUID.randomUUID().toString();
         PaymentTrackingWorkflow wf = stub(id);
-        WorkflowClient.start(wf::track, new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, 0, 0, 0));
+        WorkflowClient.start(wf::track, new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, NOTIFY, 0, 0, 0));
 
         env.sleep(Duration.ofSeconds(1));
         wf.providerUpdate(status(PspStatus.SUCCEEDED));
@@ -242,7 +263,7 @@ class PaymentTrackingWorkflowTest {
         String id = UUID.randomUUID().toString();
 
         long start = env.currentTimeMillis();
-        stub(id).track(new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, 0, 0, 0));
+        stub(id).track(new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, NOTIFY, 0, 0, 0));
 
         assertThat(env.currentTimeMillis() - start).isGreaterThanOrEqualTo(BULK.firstPollDelayMs());
         verify(psp, times(1)).fetchStatus("psp_quiet");
@@ -273,7 +294,7 @@ class PaymentTrackingWorkflowTest {
                         .setWorkflowId("payment-" + paymentId)
                         .setTaskQueue(TaskQueues.PAYMENT_WORKFLOWS)
                         .build());
-        wf.track(new TrackPaymentInput(paymentId, AMOUNT, "EUR", pspReference, FAST, 0, 0, 0));
+        wf.track(new TrackPaymentInput(paymentId, AMOUNT, "EUR", pspReference, FAST, NOTIFY, 0, 0, 0));
         return paymentId;
     }
 

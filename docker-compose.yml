@@ -3,6 +3,7 @@
 # Postgres: localhost:5433 (5432 is left free for a local install)
 # Temporal: localhost:7233, UI http://localhost:8233
 # Mailpit:  SMTP localhost:1025, UI http://localhost:8025 (run the app with --demo.email.mode=smtp)
+# Prometheus: http://localhost:9090 (scrapes the app; alert rules in ops/prometheus/alerts.yml)
 services:
   postgres:
     image: postgres:17.6-alpine
@@ -38,6 +39,16 @@ services:
     ports:
       - "1025:1025"
       - "8025:8025"
+
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./ops/prometheus:/etc/prometheus:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
 volumes:
   pgdata:

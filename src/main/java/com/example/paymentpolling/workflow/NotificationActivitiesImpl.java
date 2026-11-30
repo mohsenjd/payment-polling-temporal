@@ -1,6 +1,8 @@
 package com.example.paymentpolling.workflow;
 
+import com.example.paymentpolling.deadletter.NotificationChannel;
 import com.example.paymentpolling.merchant.MerchantNotification;
+import com.example.paymentpolling.metrics.PaymentMetrics;
 import com.example.paymentpolling.notification.EmailSender;
 import com.example.paymentpolling.notification.MerchantWebhookSender;
 import com.example.paymentpolling.payment.Payment;
@@ -22,11 +24,14 @@ public class NotificationActivitiesImpl implements NotificationActivities {
     private final PaymentRepository payments;
     private final EmailSender email;
     private final MerchantWebhookSender webhook;
+    private final PaymentMetrics metrics;
 
-    public NotificationActivitiesImpl(PaymentRepository payments, EmailSender email, MerchantWebhookSender webhook) {
+    public NotificationActivitiesImpl(PaymentRepository payments, EmailSender email, MerchantWebhookSender webhook,
+                                      PaymentMetrics metrics) {
         this.payments = payments;
         this.email = email;
         this.webhook = webhook;
+        this.metrics = metrics;
     }
 
     @Override
@@ -38,12 +43,13 @@ public class NotificationActivitiesImpl implements NotificationActivities {
             case EXPIRED -> "We could not confirm your payment";
             case PENDING -> throw ApplicationFailure.newNonRetryableFailure("Payment still pending", "InvalidState");
         };
-        email.send(p.getCustomerEmail(), subject, """
+        String body = """
                 Payment %s
                 Amount: %s %s
                 Status: %s%s
                 """.formatted(p.getId(), p.getAmount(), p.getCurrency(), p.getStatus(),
-                p.getFailureReason() == null ? "" : "\nReason: " + p.getFailureReason()));
+                p.getFailureReason() == null ? "" : "\nReason: " + p.getFailureReason());
+        attempt(NotificationChannel.CUSTOMER_EMAIL, () -> email.send(p.getCustomerEmail(), subject, body));
     }
 
     @Override
@@ -55,7 +61,17 @@ public class NotificationActivitiesImpl implements NotificationActivities {
                 p.getId(), p.getMerchantId(), p.getAmount(), p.getCurrency(), p.getStatus().name(),
                 p.getFailureReason(), p.getFinalizedAt());
         log.info("Notifying merchant {} about {} (attempt {})", p.getMerchantId(), event.eventId(), attempt);
-        webhook.send(p.getMerchantCallbackUrl(), event);
+        attempt(NotificationChannel.MERCHANT_WEBHOOK, () -> webhook.send(p.getMerchantCallbackUrl(), event));
+    }
+
+    private void attempt(NotificationChannel channel, Runnable send) {
+        try {
+            send.run();
+            metrics.notificationAttempt(channel, "sent");
+        } catch (RuntimeException e) {
+            metrics.notificationAttempt(channel, "failed");
+            throw e; // retried by Temporal until the retry window ends, then dead-lettered
+        }
     }
 
     private Payment load(String paymentId) {

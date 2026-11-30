@@ -4,6 +4,8 @@ import com.example.paymentpolling.payment.PaymentRepository;
 import com.example.paymentpolling.payment.PaymentStatus;
 import io.temporal.failure.ApplicationFailure;
 import io.temporal.spring.boot.ActivityImpl;
+import com.example.paymentpolling.metrics.PaymentMetrics;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -21,10 +23,12 @@ public class PaymentActivitiesImpl implements PaymentActivities {
 
     private final PaymentRepository payments;
     private final TransactionTemplate tx;
+    private final PaymentMetrics metrics;
 
-    public PaymentActivitiesImpl(PaymentRepository payments, TransactionTemplate tx) {
+    public PaymentActivitiesImpl(PaymentRepository payments, TransactionTemplate tx, PaymentMetrics metrics) {
         this.payments = payments;
         this.tx = tx;
+        this.metrics = metrics;
     }
 
     @Override
@@ -45,6 +49,10 @@ public class PaymentActivitiesImpl implements PaymentActivities {
             requireExists(id);
         }
         log.info("Payment {} -> {} ({})", paymentId, status, updated == 1 ? "updated" : "already final, no-op");
+        if (updated == 1) {
+            payments.findById(id).ifPresent(p ->
+                    metrics.paymentFinalized(status, Duration.between(p.getCreatedAt(), p.getFinalizedAt())));
+        }
         return updated == 1;
     }
 
