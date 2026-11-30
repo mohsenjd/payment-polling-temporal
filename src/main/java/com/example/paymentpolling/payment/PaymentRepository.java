@@ -1,0 +1,27 @@
+package com.example.paymentpolling.payment;
+
+import java.time.Instant;
+import java.util.UUID;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+public interface PaymentRepository extends JpaRepository<Payment, UUID> {
+
+    /**
+     * Compare-and-set transition out of PENDING. Returns 1 if this call moved the payment
+     * to its final state, 0 if it was already final (a retry, a replay or a race).
+     * This is what makes the "apply status" activity idempotent.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update Payment p
+               set p.status = :status, p.failureReason = :reason, p.finalizedAt = :at, p.version = p.version + 1
+             where p.id = :id and p.status = com.example.paymentpolling.payment.PaymentStatus.PENDING
+            """)
+    int finalizeIfPending(@Param("id") UUID id,
+                          @Param("status") PaymentStatus status,
+                          @Param("reason") String reason,
+                          @Param("at") Instant at);
+}

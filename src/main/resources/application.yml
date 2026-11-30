@@ -1,0 +1,54 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: payment-polling-temporal
+  datasource:
+    url: jdbc:h2:mem:payments;DB_CLOSE_DELAY=-1
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    open-in-view: false
+  h2:
+    console:
+      enabled: true          # http://localhost:8080/h2-console  (JDBC URL above, user "sa", no password)
+  mail:                      # used only when demo.email.mode=smtp (Mailpit from docker-compose)
+    host: localhost
+    port: 1025
+
+  temporal:
+    connection:
+      target: localhost:7233   # `temporal server start-dev` or docker-compose
+    namespace: default
+    workers-auto-discovery:
+      packages:
+        - com.example.paymentpolling.workflow
+
+demo:
+  default-merchant-callback-url: http://localhost:${server.port}/fake-merchant/webhook
+  psp:
+    base-url: http://localhost:${server.port}/fake-psp
+    fake-error-rate: 0.2       # share of status polls that get a 503
+  merchant:
+    webhook-secret: change-me
+    fake-failure-rate: 0.4     # share of webhook deliveries the fake merchant rejects
+  email:
+    mode: log                  # log | smtp
+    from: payments@example.com
+  polling:                     # short values so the demo is quick to watch; see README for production values
+    initial-interval: 2s
+    backoff-coefficient: 1.5
+    max-interval: 15s
+    timeout: 3m
+    polls-before-continue-as-new: 100
+    psp-max-requests-per-second: 20
+
+management:
+  health:
+    mail:
+      enabled: false           # SMTP is optional in this demo (email mode "log" needs no mail server)
+
+logging:
+  level:
+    io.temporal: WARN

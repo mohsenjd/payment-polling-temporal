@@ -1,0 +1,166 @@
+package com.example.paymentpolling.workflow;
+
+import com.example.paymentpolling.payment.PaymentStatus;
+import com.example.paymentpolling.psp.PspPaymentResponse;
+import io.temporal.activity.ActivityOptions;
+import io.temporal.common.RetryOptions;
+import io.temporal.failure.ActivityFailure;
+import io.temporal.spring.boot.WorkflowImpl;
+import io.temporal.workflow.Async;
+import io.temporal.workflow.Promise;
+import io.temporal.workflow.Workflow;
+import java.time.Duration;
+import java.time.Instant;
+import org.slf4j.Logger;
+
+/**
+ * The polling loop. Everything here is deterministic workflow code: time comes from
+ * {@link Workflow#currentTimeMillis()}, waiting is a durable timer, and all I/O happens in activities.
+ * If the worker crashes mid-wait, another worker picks the workflow up and the timer still fires on time.
+ */
+@WorkflowImpl(taskQueues = TaskQueues.PAYMENT_WORKFLOWS)
+public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
+
+    private static final Logger log = Workflow.getLogger(PaymentTrackingWorkflowImpl.class);
+
+    /** One "poll" = up to ~1 minute of quick retries for transient provider errors. */
+    private final PspActivities psp = Workflow.newActivityStub(PspActivities.class,
+            ActivityOptions.newBuilder()
+                    .setTaskQueue(TaskQueues.PSP_POLLING)
+                    .setStartToCloseTimeout(Duration.ofSeconds(15))
+                    .setScheduleToCloseTimeout(Duration.ofMinutes(1))
+                    .setRetryOptions(RetryOptions.newBuilder()
+                            .setInitialInterval(Duration.ofSeconds(1))
+                            .setBackoffCoefficient(2.0)
+                            .setMaximumInterval(Duration.ofSeconds(10))
+                            .setDoNotRetry(PspActivitiesImpl.UNKNOWN_PAYMENT)
+                            .build())
+                    .build());
+
+    private final PaymentActivities payments = Workflow.newActivityStub(PaymentActivities.class,
+            ActivityOptions.newBuilder()
+                    .setTaskQueue(TaskQueues.PAYMENT_WORKFLOWS)
+                    .setStartToCloseTimeout(Duration.ofSeconds(10))
+                    .build()); // default retry policy: retry until it works (DB blips)
+
+    /** Merchant endpoints go down; keep trying with backoff for up to a day. */
+    private final NotificationActivities notifications = Workflow.newActivityStub(NotificationActivities.class,
+            ActivityOptions.newBuilder()
+                    .setTaskQueue(TaskQueues.NOTIFICATIONS)
+                    .setStartToCloseTimeout(Duration.ofSeconds(15))
+                    .setScheduleToCloseTimeout(Duration.ofDays(1))
+                    .setRetryOptions(RetryOptions.newBuilder()
+                            .setInitialInterval(Duration.ofSeconds(2))
+                            .setBackoffCoefficient(2.0)
+                            .setMaximumInterval(Duration.ofMinutes(10))
+                            .build())
+                    .build());
+
+    private boolean checkNowRequested;
+    private String phase = "POLLING";
+    private int polls;
+    private int pollErrors;
+    private String lastPspStatus;
+    private long nextPollAtMs;
+
+    @Override
+    public void track(TrackPaymentInput in) {
+        PollingConfig cfg = in.config();
+        long deadline = in.deadlineEpochMs() > 0 ? in.deadlineEpochMs() : now() + cfg.timeoutMs();
+        long interval = in.nextIntervalMs() > 0 ? in.nextIntervalMs() : cfg.initialIntervalMs();
+        polls = in.pollsSoFar();
+        int pollsThisRun = 0;
+
+        while (true) {
+            PspPaymentResponse res = poll(in.pspReference());
+            pollsThisRun++;
+
+            if (res != null && res.status().isFinal()) {
+                PaymentStatus status = switch (res.status()) {
+                    case SUCCEEDED -> PaymentStatus.SUCCEEDED;
+                    default -> PaymentStatus.FAILED;
+                };
+                complete(in.paymentId(), status, res.declineReason());
+                return;
+            }
+
+            if (now() >= deadline) {
+                complete(in.paymentId(), PaymentStatus.EXPIRED,
+                        "No final status from provider within " + Duration.ofMillis(cfg.timeoutMs()));
+                return;
+            }
+
+            // Keep event history bounded for payments that stay pending a long time.
+            if (pollsThisRun >= cfg.pollsBeforeContinueAsNew()) {
+                log.info("Continuing as new after {} polls", polls);
+                Workflow.continueAsNew(new TrackPaymentInput(in.paymentId(), in.pspReference(), cfg, deadline, interval, polls));
+            }
+
+            long sleep = Math.min(interval, deadline - now());
+            nextPollAtMs = now() + sleep;
+            // Durable timer that also wakes up early on a checkNow() signal.
+            Workflow.await(Duration.ofMillis(sleep), () -> checkNowRequested);
+            checkNowRequested = false;
+            interval = Math.min((long) (interval * cfg.backoffCoefficient()), cfg.maxIntervalMs());
+        }
+    }
+
+    /** Returns null when the provider could not be reached even after retries; the loop just tries again later. */
+    private PspPaymentResponse poll(String pspReference) {
+        try {
+            PspPaymentResponse res = psp.fetchStatus(pspReference);
+            polls++;
+            lastPspStatus = res.status().name();
+            return res;
+        } catch (ActivityFailure e) {
+            pollErrors++;
+            lastPspStatus = "POLL_ERROR";
+            log.warn("Polling {} failed after retries, will try again on schedule: {}", pspReference, e.getCause().getMessage());
+            return null;
+        }
+    }
+
+    private void complete(String paymentId, PaymentStatus status, String reason) {
+        phase = "FINALIZING";
+        nextPollAtMs = 0;
+        boolean changed = payments.finalizePayment(paymentId, status, reason);
+        if (!changed) {
+            // Someone else (e.g. an ops tool) already finalized it and owns the notifications.
+            phase = "DONE";
+            return;
+        }
+
+        phase = "NOTIFYING";
+        // Independent side effects run in parallel and retry independently:
+        // a down merchant endpoint never delays or repeats the customer email.
+        Promise<Void> email = Async.procedure(notifications::sendCustomerEmail, paymentId);
+        Promise<Void> merchant = Async.procedure(notifications::notifyMerchant, paymentId);
+        awaitQuietly(email, "customer email", paymentId);
+        awaitQuietly(merchant, "merchant webhook", paymentId);
+        phase = "DONE";
+    }
+
+    private void awaitQuietly(Promise<Void> p, String what, String paymentId) {
+        try {
+            p.get();
+        } catch (ActivityFailure e) {
+            // Retries exhausted. In production: raise an alert / write to a dead-letter table for manual replay.
+            log.error("Giving up on {} for payment {}: {}", what, paymentId, e.getCause().getMessage());
+        }
+    }
+
+    @Override
+    public void checkNow() {
+        checkNowRequested = true;
+    }
+
+    @Override
+    public TrackingProgress progress() {
+        return new TrackingProgress(phase, polls, pollErrors, lastPspStatus,
+                nextPollAtMs == 0 ? null : Instant.ofEpochMilli(nextPollAtMs).toString());
+    }
+
+    private static long now() {
+        return Workflow.currentTimeMillis();
+    }
+}

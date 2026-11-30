@@ -1,0 +1,17 @@
+# Optional. Alternative to `temporal server start-dev`, plus Mailpit to see real emails.
+#   docker compose up -d
+#   ./mvnw spring-boot:run -Dspring-boot.run.arguments=--demo.email.mode=smtp
+# Temporal UI: http://localhost:8233   Mailpit UI: http://localhost:8025
+services:
+  temporal:
+    image: temporalio/temporal:1.6.0
+    command: ["server", "start-dev", "--ip", "0.0.0.0"]
+    ports:
+      - "7233:7233"
+      - "8233:8233"
+
+  mailpit:
+    image: axllent/mailpit:v1.27.0
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # web UI
