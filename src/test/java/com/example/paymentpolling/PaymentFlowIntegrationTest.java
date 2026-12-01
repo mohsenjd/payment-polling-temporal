@@ -48,6 +48,7 @@ class PaymentFlowIntegrationTest {
         var row = payments.findById(id).orElseThrow();
         assertThat(row.getPspReference()).startsWith("psp_");
         assertThat(row.getFinalizedAt()).isNotNull();
+        assertThat(row.getFinalizedBy()).isEqualTo("payment-" + id); // the activity read its workflow ID from Temporal
         awaitMerchantEvent(id + ":SUCCEEDED");
     }
 

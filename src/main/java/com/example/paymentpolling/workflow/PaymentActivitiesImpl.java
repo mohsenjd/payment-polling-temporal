@@ -1,6 +1,8 @@
 package com.example.paymentpolling.workflow;
 
+import com.example.paymentpolling.payment.Payment;
 import com.example.paymentpolling.payment.PaymentRepository;
+import io.temporal.activity.Activity;
 import com.example.paymentpolling.payment.PaymentStatus;
 import io.temporal.failure.ApplicationFailure;
 import io.temporal.spring.boot.ActivityImpl;
@@ -43,17 +45,37 @@ public class PaymentActivitiesImpl implements PaymentActivities {
 
     @Override
     public boolean finalizePayment(String paymentId, PaymentStatus status, String reason) {
+        // Stable across activity retries and continue-as-new, unique per payment.
+        return finalizePayment(paymentId, status, reason, Activity.getExecutionContext().getInfo().getWorkflowId());
+    }
+
+    /**
+     * A 0-row update has two meanings that need different answers:
+     * <ul>
+     *   <li>an earlier attempt <em>of this caller</em> committed but its result never reached Temporal
+     *       (worker crash, timeout): return true, or the payment would never be notified;</li>
+     *   <li>someone else finalized it: return false, they own the notifications.</li>
+     * </ul>
+     */
+    boolean finalizePayment(String paymentId, PaymentStatus status, String reason, String finalizer) {
         UUID id = UUID.fromString(paymentId);
-        int updated = tx.execute(s -> payments.finalizeIfPending(id, status, reason, Instant.now()));
-        if (updated == 0) {
-            requireExists(id);
-        }
-        log.info("Payment {} -> {} ({})", paymentId, status, updated == 1 ? "updated" : "already final, no-op");
+        int updated = tx.execute(s -> payments.finalizeIfPending(id, status, reason, Instant.now(), finalizer));
         if (updated == 1) {
+            log.info("Payment {} -> {} (updated)", paymentId, status);
             payments.findById(id).ifPresent(p ->
                     metrics.paymentFinalized(status, Duration.between(p.getCreatedAt(), p.getFinalizedAt())));
+            return true;
         }
-        return updated == 1;
+        Payment p = payments.findById(id).orElseThrow(() -> notFound(id));
+        if (finalizer.equals(p.getFinalizedBy())) {
+            // The finalized-metric may or may not have been recorded by the lost attempt; it is not repeated
+            // here, so a crash in that tiny window under-counts by one rather than double-counting.
+            log.warn("Payment {} was already finalized as {} by an earlier attempt of {}; continuing with notifications",
+                    paymentId, p.getStatus(), finalizer);
+            return true;
+        }
+        log.info("Payment {} already final as {} (by {}), no-op", paymentId, p.getStatus(), p.getFinalizedBy());
+        return false;
     }
 
     /**
@@ -63,7 +85,11 @@ public class PaymentActivitiesImpl implements PaymentActivities {
      */
     private void requireExists(UUID id) {
         if (!payments.existsById(id)) {
-            throw ApplicationFailure.newNonRetryableFailure("Payment " + id + " does not exist", PAYMENT_NOT_FOUND);
+            throw notFound(id);
         }
+    }
+
+    private static ApplicationFailure notFound(UUID id) {
+        return ApplicationFailure.newNonRetryableFailure("Payment " + id + " does not exist", PAYMENT_NOT_FOUND);
     }
 }

@@ -43,6 +43,10 @@ public class Payment {
 
     private Instant finalizedAt;
 
+    /** Who finalized it, e.g. the tracking workflow's ID. See {@link PaymentRepository#finalizeIfPending}. */
+    @Column(length = 255)
+    private String finalizedBy;
+
     @Version
     private long version;
 
@@ -75,4 +79,5 @@ public class Payment {
     public String getFailureReason() { return failureReason; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getFinalizedAt() { return finalizedAt; }
+    public String getFinalizedBy() { return finalizedBy; }
 }

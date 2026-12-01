@@ -13,18 +13,21 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     /**
      * Compare-and-set transition out of PENDING. Returns 1 if this call moved the payment
      * to its final state, 0 if it was already final (a retry, a replay or a race).
-     * This is what makes the "apply status" activity idempotent.
+     * {@code finalizedBy} records who made the change, so a retry by the same caller can tell
+     * its own earlier commit apart from someone else's.
      */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             update Payment p
-               set p.status = :status, p.failureReason = :reason, p.finalizedAt = :at, p.version = p.version + 1
+               set p.status = :status, p.failureReason = :reason, p.finalizedAt = :at, p.finalizedBy = :by,
+                   p.version = p.version + 1
              where p.id = :id and p.status = com.example.paymentpolling.payment.PaymentStatus.PENDING
             """)
     int finalizeIfPending(@Param("id") UUID id,
                           @Param("status") PaymentStatus status,
                           @Param("reason") String reason,
-                          @Param("at") Instant at);
+                          @Param("at") Instant at,
+                          @Param("by") String finalizedBy);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
