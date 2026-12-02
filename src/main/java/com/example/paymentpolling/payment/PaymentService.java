@@ -9,6 +9,7 @@ import com.example.paymentpolling.workflow.TrackPaymentInput;
 import com.example.paymentpolling.workflow.TrackingProgress;
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowExecutionAlreadyStarted;
+import io.temporal.client.WorkflowNotFoundException;
 import io.temporal.client.WorkflowOptions;
 import io.grpc.Context;
 import java.time.Duration;
@@ -104,9 +105,34 @@ public class PaymentService {
         return payments.findById(id).map(p -> PaymentView.of(p, queryProgress(id)));
     }
 
-    /** Ask the workflow to poll right away instead of waiting for its next timer (e.g. support clicked "refresh"). */
-    public void checkNow(UUID id) {
-        workflowClient.newWorkflowStub(PaymentTrackingWorkflow.class, workflowId(id)).checkNow();
+    /** What {@link #checkNow} did. {@code status} is the payment's status when it answered (null if unknown). */
+    public record CheckNowResult(Outcome outcome, PaymentStatus status) {
+        public enum Outcome { SIGNALLED, UNKNOWN_PAYMENT, ALREADY_FINAL, NOT_TRACKED }
+    }
+
+    /**
+     * Ask the workflow to poll right away instead of waiting for its next timer (e.g. support clicked "refresh").
+     * Only a PENDING payment has a running workflow to ask; a final one's workflow has completed.
+     */
+    public CheckNowResult checkNow(UUID id) {
+        Optional<Payment> payment = payments.findById(id);
+        if (payment.isEmpty()) {
+            return new CheckNowResult(CheckNowResult.Outcome.UNKNOWN_PAYMENT, null);
+        }
+        if (payment.get().getStatus() != PaymentStatus.PENDING) {
+            return new CheckNowResult(CheckNowResult.Outcome.ALREADY_FINAL, payment.get().getStatus());
+        }
+        try {
+            workflowClient.newWorkflowStub(PaymentTrackingWorkflow.class, workflowId(id)).checkNow();
+            return new CheckNowResult(CheckNowResult.Outcome.SIGNALLED, PaymentStatus.PENDING);
+        } catch (WorkflowNotFoundException e) {
+            // Either it finished between our read and the signal, or it was never started
+            // (Temporal was down at creation; PendingPaymentStarter will start it).
+            PaymentStatus now = payments.findById(id).map(Payment::getStatus).orElse(PaymentStatus.PENDING);
+            return now == PaymentStatus.PENDING
+                    ? new CheckNowResult(CheckNowResult.Outcome.NOT_TRACKED, now)
+                    : new CheckNowResult(CheckNowResult.Outcome.ALREADY_FINAL, now);
+        }
     }
 
     private TrackingProgress queryProgress(UUID id) {

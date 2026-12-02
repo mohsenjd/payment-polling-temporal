@@ -72,6 +72,34 @@ class PaymentFlowIntegrationTest {
     }
 
     @Test
+    void checkNowOnPendingPaymentAsksWorkflowToPoll() {
+        UUID id = create("10.99"); // fake provider never settles .99: stays PENDING
+
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(payments.findById(id).orElseThrow().getPspReference()).isNotNull());
+        var res = http.postForEntity("/api/payments/" + id + "/check-now", null, Map.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(res.getBody()).containsEntry("status", "PENDING");
+    }
+
+    @Test
+    void checkNowOnFinalPaymentIsConflictNotServerError() {
+        UUID id = create("25.00");
+        awaitStatus(id, PaymentStatus.SUCCEEDED);
+        awaitMerchantEvent(id + ":SUCCEEDED"); // workflow has completed
+
+        var res = http.postForEntity("/api/payments/" + id + "/check-now", null, Map.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(res.getBody()).containsEntry("status", "SUCCEEDED");
+    }
+
+    @Test
+    void checkNowOnUnknownPaymentIsNotFound() {
+        var res = http.postForEntity("/api/payments/" + UUID.randomUUID() + "/check-now", null, String.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
     void invalidRequestIsRejected() {
         var res = http.postForEntity("/api/payments", Map.of("merchantId", "m", "amount", 0, "currency", "EURO",
                 "customerEmail", "not-an-email"), String.class);
