@@ -9,11 +9,11 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 /**
- * Tells the client which fields are wrong and why, instead of a bare 400:
+ * Tells the client what was wrong instead of a bare 4xx, as a problem detail (RFC 9457), e.g.
  * {@code {"status":400,"detail":"Request validation failed","errors":{"amount":"must have at most 2 decimal places in EUR"}}}.
  */
 @RestControllerAdvice
-class ValidationErrorHandler {
+class ApiErrorHandler {
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     ProblemDetail invalid(MethodArgumentNotValidException e) {
@@ -22,6 +22,22 @@ class ValidationErrorHandler {
                 errors.merge(fe.getField(), String.valueOf(fe.getDefaultMessage()), (a, b) -> a + "; " + b));
         e.getBindingResult().getGlobalErrors().forEach(ge ->
                 errors.merge(ge.getObjectName(), String.valueOf(ge.getDefaultMessage()), (a, b) -> a + "; " + b));
+        return validationFailed(errors);
+    }
+
+    @ExceptionHandler(PaymentController.InvalidIdempotencyKeyException.class)
+    ProblemDetail invalidKey(PaymentController.InvalidIdempotencyKeyException e) {
+        return validationFailed(Map.of(PaymentController.IDEMPOTENCY_KEY, e.getMessage()));
+    }
+
+    /** 422 as in the IETF Idempotency-Key draft: the key is fine, but it belongs to another request. */
+    @ExceptionHandler(PaymentService.IdempotencyKeyReusedException.class)
+    ProblemDetail keyReused(PaymentService.IdempotencyKeyReusedException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY,
+                e.getMessage() + ". Use a new key for a new payment.");
+    }
+
+    private static ProblemDetail validationFailed(Map<String, String> errors) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Request validation failed");
         problem.setProperty("errors", errors);
         return problem;

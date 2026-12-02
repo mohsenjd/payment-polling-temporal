@@ -12,7 +12,11 @@ import io.temporal.client.WorkflowExecutionAlreadyStarted;
 import io.temporal.client.WorkflowNotFoundException;
 import io.temporal.client.WorkflowOptions;
 import io.grpc.Context;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -22,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -60,17 +65,75 @@ public class PaymentService {
      * reference yet and {@link PendingPaymentStarter} starts the workflow later. Nothing has been sent to
      * the provider at that point, so no money can move untracked.
      */
-    public Payment create(CreatePaymentRequest req) {
+    /** @param replayed true if the Idempotency-Key matched an earlier identical request and nothing new was created */
+    public record CreateResult(Payment payment, boolean replayed) {
+    }
+
+    /** The Idempotency-Key was already used by this merchant for a different request. */
+    public static class IdempotencyKeyReusedException extends RuntimeException {
+        public IdempotencyKeyReusedException() {
+            super("This Idempotency-Key was already used for a different request");
+        }
+    }
+
+    /**
+     * Creates a payment, or with an {@code idempotencyKey} the merchant already used for the same request,
+     * returns that payment instead of creating a second one (the client retried, e.g. after a timeout).
+     *
+     * @throws IdempotencyKeyReusedException if the key was used for a different request
+     */
+    public CreateResult create(CreatePaymentRequest req, String idempotencyKey) {
         String callback = Optional.ofNullable(req.merchantCallbackUrl()).filter(s -> !s.isBlank()).orElse(defaultCallbackUrl);
-        Payment payment = payments.save(new Payment(req.merchantId(), req.amount(), req.currency().trim().toUpperCase(Locale.ROOT),
-                req.customerEmail(), callback));
+        String currency = req.currency().trim().toUpperCase(Locale.ROOT);
+        String hash = idempotencyKey == null ? null : requestHash(req, currency, callback);
+
+        if (idempotencyKey != null) {
+            Optional<Payment> earlier = payments.findByMerchantIdAndIdempotencyKey(req.merchantId(), idempotencyKey);
+            if (earlier.isPresent()) {
+                return replay(earlier.get(), hash);
+            }
+        }
+        Payment payment;
+        try {
+            payment = payments.saveAndFlush(new Payment(req.merchantId(), req.amount(), currency, req.customerEmail(),
+                    callback, idempotencyKey, hash));
+        } catch (DataIntegrityViolationException e) {
+            // A concurrent request with the same key inserted first (unique index): answer with its payment.
+            if (idempotencyKey == null) {
+                throw e;
+            }
+            return replay(payments.findByMerchantIdAndIdempotencyKey(req.merchantId(), idempotencyKey).orElseThrow(() -> e), hash);
+        }
         metrics.paymentCreated();
         try {
             startTracking(payment);
         } catch (RuntimeException e) {
             log.warn("Could not start workflow for {} now; the starter job will retry: {}", payment.getId(), e.getMessage());
         }
-        return payment;
+        return new CreateResult(payment, false);
+    }
+
+    /**
+     * Nothing else to do on a replay: the first request saved the row, and if it could not start the
+     * workflow, {@link PendingPaymentStarter} will.
+     */
+    private static CreateResult replay(Payment earlier, String hash) {
+        if (!earlier.getRequestHash().equals(hash)) {
+            throw new IdempotencyKeyReusedException();
+        }
+        log.info("Idempotent replay of payment {} (key {})", earlier.getId(), earlier.getIdempotencyKey());
+        return new CreateResult(earlier, true);
+    }
+
+    /** Same hash for the same payment however it is written: 25 = 25.00, eur = EUR, omitted callback = default. */
+    static String requestHash(CreatePaymentRequest req, String currency, String callback) {
+        String canonical = String.join("\n", req.merchantId(), req.amount().stripTrailingZeros().toPlainString(), currency,
+                req.customerEmail(), callback);
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**

@@ -129,6 +129,88 @@ class PaymentFlowIntegrationTest {
         assertThat(res.getBody()).containsEntry("currency", "EUR");
     }
 
+    @Test
+    void retryWithSameIdempotencyKeyReturnsSamePayment() {
+        String key = UUID.randomUUID().toString();
+        var first = postWithKey(request("25.00", "EUR", null), key);
+        var retry = postWithKey(request("25", "eur", null), key); // same payment, written differently
+
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(first.getHeaders().containsKey("Idempotent-Replayed")).isFalse();
+        assertThat(retry.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(retry.getHeaders().getFirst("Idempotent-Replayed")).isEqualTo("true");
+        assertThat(retry.getBody().get("id")).isEqualTo(first.getBody().get("id"));
+        assertThat(paymentsWithKey(key)).isEqualTo(1);
+    }
+
+    @Test
+    void sameIdempotencyKeyForDifferentRequestIsRejected() {
+        String key = UUID.randomUUID().toString();
+        postWithKey(request("25.00", "EUR", null), key);
+
+        var res = postWithKey(request("30.00", "EUR", null), key);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(paymentsWithKey(key)).isEqualTo(1);
+    }
+
+    @Test
+    void idempotencyKeyIsScopedPerMerchant() {
+        String key = UUID.randomUUID().toString();
+        var a = postWithKey(request("25.00", "EUR", null), key);
+        var other = request("25.00", "EUR", null);
+        other.put("merchantId", "m_other");
+        var b = postWithKey(other, key);
+
+        assertThat(b.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(b.getBody().get("id")).isNotEqualTo(a.getBody().get("id"));
+    }
+
+    @Test
+    void concurrentRetriesWithSameKeyCreateOnePayment() throws Exception {
+        String key = UUID.randomUUID().toString();
+        var body = request("42.00", "EUR", null);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(8)) {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var futures = java.util.stream.IntStream.range(0, 8).mapToObj(i -> pool.submit(() -> {
+                start.await();
+                return postWithKey(body, key);
+            })).toList();
+            start.countDown();
+            var ids = new java.util.HashSet<Object>();
+            for (var f : futures) {
+                var res = f.get();
+                assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+                ids.add(res.getBody().get("id"));
+            }
+            assertThat(ids).hasSize(1);
+        }
+        assertThat(paymentsWithKey(key)).isEqualTo(1);
+    }
+
+    @Test
+    void malformedIdempotencyKeyIsRejected() {
+        assertThat(errors(postWithKey(request("25.00", "EUR", null), "has spaces"))).containsKey("Idempotency-Key");
+        assertThat(errors(postWithKey(request("25.00", "EUR", null), "x".repeat(256)))).containsKey("Idempotency-Key");
+    }
+
+    @Test
+    void withoutIdempotencyKeyEveryRequestCreatesAPayment() {
+        var a = post(request("25.00", "EUR", null));
+        var b = post(request("25.00", "EUR", null));
+        assertThat(b.getBody().get("id")).isNotEqualTo(a.getBody().get("id"));
+    }
+
+    @SuppressWarnings({"rawtypes"})
+    private org.springframework.http.ResponseEntity<Map> postWithKey(Map<String, Object> body, String key) {
+        var headers = new org.springframework.http.HttpHeaders();
+        headers.set("Idempotency-Key", key);
+        return http.postForEntity("/api/payments", new org.springframework.http.HttpEntity<>(body, headers), Map.class);
+    }
+
+    private long paymentsWithKey(String key) {
+        return payments.findAll().stream().filter(p -> key.equals(p.getIdempotencyKey())).count();
+    }
+
     private Map<String, Object> request(String amount, String currency, String callbackUrl) {
         var body = new java.util.HashMap<String, Object>(Map.of("merchantId", "m_it", "amount", new BigDecimal(amount),
                 "currency", currency, "customerEmail", "buyer@example.com"));

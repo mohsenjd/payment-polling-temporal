@@ -47,6 +47,14 @@ public class Payment {
     @Column(length = 255)
     private String finalizedBy;
 
+    /** Client's Idempotency-Key, unique per merchant; null if the client sent none. */
+    @Column(length = 255)
+    private String idempotencyKey;
+
+    /** SHA-256 of the normalised create request, set together with {@link #idempotencyKey}. */
+    @Column(length = 64)
+    private String requestHash;
+
     @Version
     private long version;
 
@@ -54,6 +62,13 @@ public class Payment {
     }
 
     public Payment(String merchantId, BigDecimal amount, String currency, String customerEmail, String merchantCallbackUrl) {
+        this(merchantId, amount, currency, customerEmail, merchantCallbackUrl, null, null);
+    }
+
+    public Payment(String merchantId, BigDecimal amount, String currency, String customerEmail, String merchantCallbackUrl,
+                   String idempotencyKey, String requestHash) {
+        this.idempotencyKey = idempotencyKey;
+        this.requestHash = requestHash;
         this.id = UUID.randomUUID();
         this.merchantId = merchantId;
         this.amount = amount;
@@ -80,4 +95,6 @@ public class Payment {
     public Instant getCreatedAt() { return createdAt; }
     public Instant getFinalizedAt() { return finalizedAt; }
     public String getFinalizedBy() { return finalizedBy; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public String getRequestHash() { return requestHash; }
 }

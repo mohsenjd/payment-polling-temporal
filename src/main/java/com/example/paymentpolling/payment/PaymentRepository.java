@@ -2,6 +2,7 @@ package com.example.paymentpolling.payment;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -37,6 +38,8 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     int setPspReferenceIfMissing(@Param("id") UUID id, @Param("ref") String pspReference);
 
     long countByStatus(PaymentStatus status);
+
+    Optional<Payment> findByMerchantIdAndIdempotencyKey(String merchantId, String idempotencyKey);
 
     @Query("select min(p.createdAt) from Payment p where p.status = com.example.paymentpolling.payment.PaymentStatus.PENDING")
     Instant oldestPendingCreatedAt();

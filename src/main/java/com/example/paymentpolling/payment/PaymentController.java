@@ -3,6 +3,7 @@ package com.example.paymentpolling.payment;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -17,11 +18,35 @@ public class PaymentController {
         this.service = service;
     }
 
+    public static final String IDEMPOTENCY_KEY = "Idempotency-Key";
+    public static final String IDEMPOTENT_REPLAYED = "Idempotent-Replayed";
+    private static final Pattern KEY_FORMAT = Pattern.compile("[\\x21-\\x7e]{1,255}"); // visible ASCII, no spaces
+
+    /** The Idempotency-Key header is present but empty, too long, or not visible ASCII. */
+    public static class InvalidIdempotencyKeyException extends RuntimeException {
+        public InvalidIdempotencyKeyException() {
+            super("must be 1 to 255 visible ASCII characters, e.g. a UUID");
+        }
+    }
+
+    /**
+     * With an {@code Idempotency-Key} header, retrying the same request returns the same payment
+     * (201 again, plus {@code Idempotent-Replayed: true}) instead of creating a second one. The key is
+     * scoped to the merchant; reusing it for a different request is a 422.
+     */
     @PostMapping
-    public ResponseEntity<PaymentView> create(@Valid @RequestBody CreatePaymentRequest request) {
-        Payment payment = service.create(request);
-        return ResponseEntity.created(URI.create("/api/payments/" + payment.getId()))
-                .body(PaymentView.of(payment, null));
+    public ResponseEntity<PaymentView> create(@Valid @RequestBody CreatePaymentRequest request,
+                                              @RequestHeader(value = IDEMPOTENCY_KEY, required = false) String idempotencyKey) {
+        if (idempotencyKey != null && !KEY_FORMAT.matcher(idempotencyKey).matches()) {
+            throw new InvalidIdempotencyKeyException();
+        }
+        var result = service.create(request, idempotencyKey);
+        Payment payment = result.payment();
+        var response = ResponseEntity.created(URI.create("/api/payments/" + payment.getId()));
+        if (result.replayed()) {
+            response.header(IDEMPOTENT_REPLAYED, "true");
+        }
+        return response.body(PaymentView.of(payment, null));
     }
 
     @GetMapping("/{id}")
