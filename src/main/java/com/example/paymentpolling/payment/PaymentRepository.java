@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -36,6 +37,28 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
              where p.id = :id and p.pspReference is null
             """)
     int setPspReferenceIfMissing(@Param("id") UUID id, @Param("ref") String pspReference);
+
+    /**
+     * EXPIRED → SUCCEEDED, after ops accepted a payment the provider settled late. Compare-and-set like
+     * {@link #finalizeIfPending}; {@code finalizedBy} lets a retry recognise its own earlier commit.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update Payment p
+               set p.status = com.example.paymentpolling.payment.PaymentStatus.SUCCEEDED, p.failureReason = null,
+                   p.finalizedAt = :at, p.finalizedBy = :by, p.version = p.version + 1
+             where p.id = :id and p.status = com.example.paymentpolling.payment.PaymentStatus.EXPIRED
+            """)
+    int acceptLateSuccess(@Param("id") UUID id, @Param("at") Instant at, @Param("by") String finalizedBy);
+
+    /** Expired payments that have no reconciliation yet: candidates for {@code ExpiredPaymentReconciler}. */
+    @Query("""
+            select p from Payment p
+             where p.status = com.example.paymentpolling.payment.PaymentStatus.EXPIRED
+               and not exists (select r from com.example.paymentpolling.reconciliation.Reconciliation r where r.paymentId = p.id)
+             order by p.finalizedAt
+            """)
+    List<Payment> findExpiredWithoutReconciliation(Pageable page);
 
     long countByStatus(PaymentStatus status);
 

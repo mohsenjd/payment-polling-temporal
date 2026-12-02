@@ -1,0 +1,180 @@
+package com.example.paymentpolling.workflow;
+
+import com.example.paymentpolling.deadletter.NotificationChannel;
+import com.example.paymentpolling.psp.PspPaymentResponse;
+import com.example.paymentpolling.psp.PspStatus;
+import com.example.paymentpolling.reconciliation.ReconciliationStatus;
+import io.temporal.activity.ActivityOptions;
+import io.temporal.common.RetryOptions;
+import io.temporal.failure.ActivityFailure;
+import io.temporal.spring.boot.WorkflowImpl;
+import io.temporal.workflow.Async;
+import io.temporal.workflow.Promise;
+import io.temporal.workflow.Workflow;
+import java.time.Duration;
+import org.slf4j.Logger;
+
+@WorkflowImpl(taskQueues = TaskQueues.PAYMENT_WORKFLOWS)
+public class ReconciliationWorkflowImpl implements ReconciliationWorkflow {
+
+    private static final Logger log = Workflow.getLogger(ReconciliationWorkflowImpl.class);
+
+    /** Same budget per check as tracking: about a minute of quick retries, then wait for the next check. */
+    private final PspActivities psp = Workflow.newActivityStub(PspActivities.class,
+            ActivityOptions.newBuilder()
+                    .setTaskQueue(TaskQueues.PSP_POLLING) // shares the provider rate limit
+                    .setStartToCloseTimeout(Duration.ofSeconds(15))
+                    .setScheduleToCloseTimeout(Duration.ofMinutes(1))
+                    .setRetryOptions(RetryOptions.newBuilder()
+                            .setInitialInterval(Duration.ofSeconds(1))
+                            .setBackoffCoefficient(2.0)
+                            .setMaximumInterval(Duration.ofSeconds(10))
+                            .setDoNotRetry(PspActivitiesImpl.UNKNOWN_PAYMENT)
+                            .build())
+                    .build());
+
+    private final ReconciliationActivities db = Workflow.newActivityStub(ReconciliationActivities.class,
+            ActivityOptions.newBuilder()
+                    .setTaskQueue(TaskQueues.PAYMENT_WORKFLOWS)
+                    .setStartToCloseTimeout(Duration.ofSeconds(10))
+                    .build());
+
+    private final DeadLetterActivities deadLetters = Workflow.newActivityStub(DeadLetterActivities.class,
+            ActivityOptions.newBuilder()
+                    .setTaskQueue(TaskQueues.PAYMENT_WORKFLOWS)
+                    .setStartToCloseTimeout(Duration.ofSeconds(10))
+                    .build());
+
+    private String phase = ReconciliationStatus.CHECKING.name();
+    private boolean acceptable;      // only a late success can be accepted
+    private boolean acceptRequested;
+    private String resolveNote;
+
+    @Override
+    public void reconcile(Input in) {
+        String paymentId = in.paymentId();
+        ReconciliationConfig cfg = in.config();
+        db.begin(paymentId, in.pspReference());
+
+        long deadline = now() + cfg.windowMs();
+        long interval = cfg.initialIntervalMs();
+        String reference = in.pspReference();
+        PspPaymentResponse last = null;
+        while (true) {
+            PspPaymentResponse res = reference == null ? lookup(paymentId) : poll(reference);
+            if (res != null) {
+                last = res;
+                reference = res.reference();
+            }
+            if ((res != null && res.status().isFinal()) || now() >= deadline) {
+                break;
+            }
+            Workflow.sleep(Duration.ofMillis(Math.min(interval, deadline - now())));
+            interval = Math.min((long) (interval * cfg.backoffCoefficient()), cfg.maxIntervalMs());
+        }
+
+        ReconciliationStatus outcome;
+        String providerStatus;
+        String detail;
+        if (last != null && last.status() == PspStatus.SUCCEEDED) {
+            outcome = ReconciliationStatus.NEEDS_ACTION;
+            providerStatus = last.status().name();
+            detail = "Provider settled the payment after it expired: money moved. Accept it, or refund and resolve.";
+            acceptable = true;
+        } else if (last != null && last.status().isFinal()) {
+            outcome = ReconciliationStatus.CONFIRMED_UNPAID;
+            providerStatus = last.status().name();
+            detail = "Provider " + last.status().name().toLowerCase()
+                    + (last.declineReason() == null ? "" : " (" + last.declineReason() + ")") + ": no money moved";
+        } else if (reference == null) {
+            outcome = ReconciliationStatus.NOT_AT_PROVIDER;
+            providerStatus = "NOT_FOUND";
+            detail = "Provider has no payment for this id: it was never submitted";
+        } else {
+            outcome = ReconciliationStatus.NEEDS_ACTION;
+            providerStatus = last == null ? "UNKNOWN" : last.status().name();
+            detail = "Still no final status at the provider after " + Duration.ofMillis(cfg.windowMs())
+                    + ": check with the provider, then resolve";
+        }
+        db.recordOutcome(paymentId, outcome, providerStatus, reference, detail);
+        if (outcome != ReconciliationStatus.NEEDS_ACTION) {
+            phase = outcome.name();
+            return;
+        }
+
+        // Wait as long as it takes for a person: costs nothing while waiting, survives restarts.
+        phase = ReconciliationStatus.NEEDS_ACTION.name();
+        log.warn("Payment {} needs a reconciliation decision: {}", paymentId, detail);
+        Workflow.await(() -> acceptRequested || resolveNote != null);
+
+        if (acceptRequested) {
+            phase = "ACCEPTING";
+            if (db.acceptLateSuccess(paymentId)) {
+                notifyCustomerAndMerchant(paymentId, in.notifications());
+            }
+            phase = ReconciliationStatus.ACCEPTED.name();
+        } else {
+            db.resolve(paymentId, resolveNote);
+            phase = ReconciliationStatus.RESOLVED.name();
+        }
+    }
+
+    /** The payment is now SUCCEEDED, so these send "Your payment was successful" and payment.succeeded. */
+    private void notifyCustomerAndMerchant(String paymentId, NotificationPolicy policy) {
+        NotificationActivities notifications = Notifications.stub(policy);
+        Promise<Void> email = Async.procedure(notifications::sendCustomerEmail, paymentId);
+        Promise<Void> merchant = Async.procedure(notifications::notifyMerchant, paymentId);
+        awaitOrDeadLetter(email, NotificationChannel.CUSTOMER_EMAIL, paymentId);
+        awaitOrDeadLetter(merchant, NotificationChannel.MERCHANT_WEBHOOK, paymentId);
+    }
+
+    private void awaitOrDeadLetter(Promise<Void> p, NotificationChannel channel, String paymentId) {
+        try {
+            p.get();
+        } catch (ActivityFailure e) {
+            deadLetters.recordDeadLetter(paymentId, channel, Notifications.describe(e));
+        }
+    }
+
+    /** null if the provider has no such payment, or could not be reached this time. */
+    private PspPaymentResponse lookup(String paymentId) {
+        try {
+            return psp.findByClientReference(paymentId);
+        } catch (ActivityFailure e) {
+            log.warn("Lookup of {} at the provider failed, will try again: {}", paymentId, e.getCause().getMessage());
+            return null;
+        }
+    }
+
+    private PspPaymentResponse poll(String reference) {
+        try {
+            return psp.fetchStatus(reference);
+        } catch (ActivityFailure e) {
+            log.warn("Checking {} at the provider failed, will try again: {}", reference, e.getCause().getMessage());
+            return null;
+        }
+    }
+
+    @Override
+    public void accept() {
+        if (acceptable && resolveNote == null) {
+            acceptRequested = true;
+        }
+    }
+
+    @Override
+    public void resolve(String note) {
+        if (!acceptRequested && resolveNote == null) {
+            resolveNote = note == null ? "" : note;
+        }
+    }
+
+    @Override
+    public String phase() {
+        return phase;
+    }
+
+    private static long now() {
+        return Workflow.currentTimeMillis();
+    }
+}

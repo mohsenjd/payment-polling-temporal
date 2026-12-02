@@ -44,6 +44,12 @@ demo:
   notifications:
     retry-window: 1d           # customer email / merchant webhook retry this long, then become a dead letter
     max-interval: 10m
+  reconciliation:              # EXPIRED payments: ask the provider what really happened (see README)
+    sweep-interval: 30s        # how often expired payments get a reconciliation workflow
+    initial-interval: 30s
+    backoff-coefficient: 1.5
+    max-interval: 2m
+    window: 10m                # then hand it to a person; production: ~7d with hourly checks
   starter:                     # PendingPaymentStarter: restarts workflows that failed to start
     interval: 30s
     grace: 30s

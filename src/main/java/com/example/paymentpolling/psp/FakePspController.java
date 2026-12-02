@@ -24,7 +24,10 @@ import org.springframework.web.bind.annotation.*;
  * <p>Behaviour, chosen so every path of the workflow can be seen:
  * <ul>
  *   <li>A payment sits in PROCESSING / REQUIRES_ACTION for a random 5–45 s (configurable), then settles.</li>
- *   <li>Amount ending in <b>.13</b> is always DECLINED; ending in <b>.99</b> never settles (shows expiry).</li>
+ *   <li>Amount ending in <b>.13</b> is always DECLINED; ending in <b>.99</b> never settles (shows expiry);
+ *       ending in <b>.98</b> SUCCEEDS only after {@code demo.psp.fake-late-settle} (4 min), i.e. after our
+ *       polling gave up (shows reconciliation of a late success).</li>
+ *   <li>{@code GET /payments?clientReference=…} finds a payment by our id.</li>
  *   <li>Amount over <b>10,000</b> is rejected at creation with 422 (shows a non-retryable rejection).</li>
  *   <li>Otherwise 85 % SUCCEEDED, 15 % DECLINED (configurable).</li>
  *   <li>{@code GET /payments/changes?since=…} lists status changes in bulk, with cursor paging.</li>
@@ -62,11 +65,14 @@ public class FakePspController {
     private final double successRate;
     private final Duration minSettle;
     private final Duration maxSettle;
+    private final Duration lateSettle;
 
     public FakePspController(@Value("${demo.psp.fake-error-rate:0.2}") double errorRate,
                              @Value("${demo.psp.fake-success-rate:0.85}") double successRate,
                              @Value("${demo.psp.fake-settle-min:5s}") Duration minSettle,
-                             @Value("${demo.psp.fake-settle-max:45s}") Duration maxSettle) {
+                             @Value("${demo.psp.fake-settle-max:45s}") Duration maxSettle,
+                             @Value("${demo.psp.fake-late-settle:4m}") Duration lateSettle) {
+        this.lateSettle = lateSettle;
         this.errorRate = errorRate;
         this.successRate = successRate;
         this.minSettle = minSettle;
@@ -92,8 +98,10 @@ public class FakePspController {
             int cents = req.amount().remainder(BigDecimal.ONE).movePointRight(2).intValue();
             PspStatus outcome = cents == 13 ? PspStatus.DECLINED
                     : cents == 99 ? null // never settles
+                    : cents == 98 ? PspStatus.SUCCEEDED // but late, see below
                     : rnd.nextDouble() < successRate ? PspStatus.SUCCEEDED : PspStatus.DECLINED;
-            Instant settlesAt = Instant.now().plusMillis(rnd.nextLong(minSettle.toMillis(), maxSettle.toMillis() + 1));
+            Instant settlesAt = cents == 98 ? Instant.now().plus(lateSettle)
+                    : Instant.now().plusMillis(rnd.nextLong(minSettle.toMillis(), maxSettle.toMillis() + 1));
             String ref = "psp_" + Long.toHexString(rnd.nextLong() & Long.MAX_VALUE);
             byReference.put(ref, new FakePayment(ref, req.clientReference(), req.amount(), req.currency(), Instant.now(), settlesAt, outcome));
             log.info("[fake-psp] created {} -> will settle as {} at {}", ref, outcome == null ? "NEVER" : outcome, settlesAt);
@@ -111,6 +119,21 @@ public class FakePspController {
         }
         FakePayment p = byReference.get(reference);
         return p == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(view(p));
+    }
+
+    /** Lookup by our id (clientReference), for payments whose create response never reached us. */
+    @GetMapping(value = "/payments", params = "clientReference")
+    public ResponseEntity<PspPaymentResponse> findByClientReference(@RequestParam String clientReference) {
+        count("lookup");
+        if (ThreadLocalRandom.current().nextDouble() < errorRate) {
+            log.info("[fake-psp] simulating 503 on lookup of {}", clientReference);
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
+        return byReference.values().stream()
+                .filter(p -> clientReference.equals(p.clientReference()))
+                .findFirst()
+                .map(p -> ResponseEntity.ok(view(p)))
+                .orElse(ResponseEntity.notFound().build());
     }
 
     /**

@@ -4,10 +4,12 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
 /**
@@ -37,6 +39,21 @@ public class PspClient {
 
     public PspPaymentResponse getPayment(String reference) {
         return http.get().uri("/payments/{ref}", reference).retrieve().body(PspPaymentResponse.class);
+    }
+
+    /**
+     * Finds a payment by our own id (the client reference we sent on create), for payments whose create
+     * response we never received. Real providers offer this as a search by merchant reference.
+     *
+     * @return the payment, or empty if the provider has none
+     */
+    public Optional<PspPaymentResponse> findByClientReference(UUID clientReference) {
+        try {
+            return Optional.ofNullable(http.get().uri(b -> b.path("/payments").queryParam("clientReference", clientReference).build())
+                    .retrieve().body(PspPaymentResponse.class));
+        } catch (HttpClientErrorException.NotFound e) {
+            return Optional.empty();
+        }
     }
 
     /**

@@ -5,6 +5,8 @@ import com.example.paymentpolling.deadletter.DeadLetterStatus;
 import com.example.paymentpolling.deadletter.NotificationChannel;
 import com.example.paymentpolling.payment.PaymentRepository;
 import com.example.paymentpolling.payment.PaymentStatus;
+import com.example.paymentpolling.reconciliation.ReconciliationRepository;
+import com.example.paymentpolling.reconciliation.ReconciliationStatus;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -24,8 +26,13 @@ public class PaymentMetrics {
 
     private final MeterRegistry registry;
 
-    public PaymentMetrics(MeterRegistry registry, PaymentRepository payments, DeadLetterRepository deadLetters) {
+    public PaymentMetrics(MeterRegistry registry, PaymentRepository payments, DeadLetterRepository deadLetters,
+                          ReconciliationRepository reconciliations) {
         this.registry = registry;
+
+        Gauge.builder("reconciliations.needing.action", reconciliations, r -> r.countByStatus(ReconciliationStatus.NEEDS_ACTION))
+                .description("Expired payments the provider settled late, or still has no final status for: need a person")
+                .register(registry);
 
         Gauge.builder("payments.pending", payments, r -> r.countByStatus(PaymentStatus.PENDING))
                 .description("Payments waiting for a final status from the provider")
@@ -66,6 +73,11 @@ public class PaymentMetrics {
         for (String outcome : new String[] {"delivered", "failed"}) {
             registry.counter("dead.letters.replays", "outcome", outcome);
         }
+        for (ReconciliationStatus status : ReconciliationStatus.values()) {
+            if (status != ReconciliationStatus.CHECKING) {
+                registry.counter("reconciliation.outcomes", "outcome", status.name());
+            }
+        }
         registry.counter("psp.sync.pages");
         registry.counter("psp.sync.changes");
         registry.counter("psp.sync.signalled");
@@ -101,6 +113,11 @@ public class PaymentMetrics {
     /** outcome = delivered | failed */
     public void deadLetterReplay(String outcome) {
         registry.counter("dead.letters.replays", "outcome", outcome).increment();
+    }
+
+    /** What reconciling an expired payment found, or what ops decided (ACCEPTED, RESOLVED). */
+    public void reconciliationOutcome(ReconciliationStatus outcome) {
+        registry.counter("reconciliation.outcomes", "outcome", outcome.name()).increment();
     }
 
     public void syncPage(int changes, int signalled) {

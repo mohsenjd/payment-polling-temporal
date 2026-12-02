@@ -47,6 +47,11 @@ public class PspActivitiesImpl implements PspActivities {
         // Everything else (5xx, 429, timeouts) propagates and is retried per the workflow's RetryOptions.
     }
 
+    @Override
+    public PspPaymentResponse findByClientReference(String paymentId) {
+        return psp.findByClientReference(UUID.fromString(paymentId)).orElse(null);
+    }
+
     private static String rejectionReason(HttpClientErrorException e) {
         String body = e.getResponseBodyAsString();
         return body.isBlank() ? e.getStatusCode().toString() : body;

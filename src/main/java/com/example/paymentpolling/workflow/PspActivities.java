@@ -13,4 +13,7 @@ public interface PspActivities {
     String createPayment(String paymentId, BigDecimal amount, String currency);
 
     PspPaymentResponse fetchStatus(String pspReference);
+
+    /** The provider's record of our payment, looked up by our id; null if the provider has none. */
+    PspPaymentResponse findByClientReference(String paymentId);
 }

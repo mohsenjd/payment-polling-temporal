@@ -34,7 +34,22 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Payments expired without a final provider status"
-          description: "Outcome unknown: reconcile these against the provider's settlement report."
+          description: >-
+            Outcome unknown at expiry. Each gets a reconciliation workflow (reconcile-<paymentId>) that keeps
+            asking the provider; PaymentNeedsReconciliation fires if one needs a person.
+
+      - alert: PaymentNeedsReconciliation
+        expr: reconciliations_needing_action > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} expired payment(s) need a reconciliation decision"
+          description: >-
+            The provider settled a payment after we expired it (money moved, customer was told we could not
+            confirm it), or still has no final status. List: GET /api/admin/reconciliations?status=NEEDS_ACTION.
+            Accept a late success (POST /api/admin/reconciliations/{paymentId}/accept: marks it SUCCEEDED and
+            notifies customer and merchant), or refund it at the provider and resolve with a note
+            (POST /api/admin/reconciliations/{paymentId}/resolve).
 
       - alert: ProviderErrorRateHigh
         # Provider calls are those to .../payments...; the regex must match the whole uri label

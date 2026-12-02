@@ -113,6 +113,7 @@ Create payments. The fake provider decides the outcome from the cents:
 |---|---|
 | `.13` | DECLINED → payment `FAILED` |
 | `.99` | never settles → payment `EXPIRED` after 3 min |
+| `.98` | settles as SUCCEEDED after 4 min, i.e. *after* we expired it → see [Reconciliation](#reconciliation) |
 | over `10000` | rejected at creation (422) → payment `FAILED`, no polling |
 | anything else | 85% SUCCEEDED, 15% DECLINED, after 5–45 s |
 
@@ -163,7 +164,8 @@ Alert rules (`ops/prometheus/alerts.yml`, checked with `promtool`), visible at h
 | `PaymentAppDown` | the app can't be scraped for 1 min |
 | `NotificationDeadLettered` | any dead letter is open for 1 min (description says how to replay/resolve) |
 | `PaymentTrackingStuck` | the oldest pending payment is older than 15 min, i.e. past the polling timeout |
-| `PaymentsExpiring` | a payment expired without a final provider status in the last 15 min (needs reconciliation) |
+| `PaymentsExpiring` | a payment expired without a final provider status in the last 15 min (reconciliation starts automatically) |
+| `PaymentNeedsReconciliation` | an expired payment needs a person: the provider settled it late, or still has no final status |
 | `ProviderErrorRateHigh` | more than 25 % of provider calls fail for 5 min |
 
 ## Dead letters
@@ -202,6 +204,45 @@ curl -s -X POST 'localhost:8080/fake-merchant/outage?down=false'     # merchant 
 
 The admin endpoints are unauthenticated in this demo; put them behind auth in production.
 
+## Reconciliation
+
+`EXPIRED` means "we stopped waiting", not "no money moved": the provider may still settle the payment
+later. So every expired payment gets a reconciliation workflow (`reconcile-<paymentId>`) that keeps
+asking the provider what really happened, slowly, for `demo.reconciliation.window` (10 min in the demo;
+about a week in production). If the payment expired before the provider's create response reached us,
+it looks the payment up by our own id.
+
+| The provider says | Reconciliation | What happens |
+|---|---|---|
+| declined / error | `CONFIRMED_UNPAID` | Closed. No money moved; the customer was already told. |
+| no such payment | `NOT_AT_PROVIDER` | Closed. It was never submitted. |
+| **succeeded** (late) | `NEEDS_ACTION` | Money moved, but the customer was told "we could not confirm your payment". Alert fires; a person decides. |
+| still not final after the window | `NEEDS_ACTION` | Alert fires; check with the provider, then resolve. |
+
+Nothing changes a final payment automatically: the customer may already have paid again, so accepting
+a late success blindly could charge them twice. The workflow waits (for days if need be, at no cost)
+for one of two decisions:
+
+```bash
+curl -s 'localhost:8080/api/admin/reconciliations?status=NEEDS_ACTION'
+curl -s -X POST localhost:8080/api/admin/reconciliations/<paymentId>/accept     # keep the sale, 202
+curl -s -X POST localhost:8080/api/admin/reconciliations/<paymentId>/resolve \
+  -H 'Content-Type: application/json' -d '{"note":"refunded at provider, ref re_123"}'
+```
+
+- **accept** (late success only, otherwise `409`): the payment goes `EXPIRED` → `SUCCEEDED`, and the
+  customer gets "Your payment was successful" and the merchant a `payment.succeeded` webhook (event id
+  `<paymentId>:SUCCEEDED`, distinct from the earlier `:EXPIRED` one), with the usual retries and dead letters.
+- **resolve** (note required): closes it, e.g. after refunding or cancelling at the provider. The payment stays `EXPIRED`.
+
+`ExpiredPaymentReconciler` starts the workflows every 30 s for expired payments that have none yet,
+including ones that expired before this feature existed. That needs no change to the long-running
+tracking workflow. Try it with an amount ending in `.98`: it expires after 3 min, settles at 4 min,
+and the reconciliation flags it a few seconds later.
+
+The fake provider keeps its payments in memory, so after an app restart it no longer knows earlier
+payments: their reconciliations end as `NEEDS_ACTION` with provider status `UNKNOWN`.
+
 ## Tests
 
 ```bash
@@ -222,6 +263,11 @@ The admin endpoints are unauthenticated in this demo; put them behind auth in pr
   HTTP with **zero** per-payment status calls, across multiple pages.
 - `PendingPaymentStarterTest`: a payment saved without a workflow gets one started, exactly once.
 - `PaymentActivitiesImplTest`: DB activities are idempotent and fail loudly for unknown payments.
+- `ReconciliationWorkflowTest` (time-skipping): a late decline closes itself; a never-submitted payment is looked
+  up for the whole window; a late success waits days for a person, then accept marks it and notifies; an
+  unconfirmed one can't be accepted, only resolved.
+- `ReconciliationIntegrationTest`: `.98` expires, settles late, is flagged, accepted → `SUCCEEDED` and the merchant
+  gets both events; `.99` is flagged, refused for accept with a reason, resolved with a note.
 - `NotificationReplayWorkflowTest`: a replay that succeeds closes the dead letter; one that gives up
   again keeps it open with the new error.
 - `DeadLetterAndMetricsIntegrationTest`: merchant down → dead letter → replay through the admin API →
@@ -263,7 +309,8 @@ and the Hibernate schema validation are exercised on every build.
 
 - Run Temporal as a proper cluster (or Temporal Cloud) instead of the dev server.
 - Use realistic polling values, e.g. initial 10s, max 10m, timeout 24h–72h depending on the payment method.
-- On expiry, try to cancel the payment at the provider and keep a reconciliation job against settlement reports.
+- Size the reconciliation window to how late your provider can settle (often days), and also reconcile against
+  the provider's daily settlement report, which catches what status checks can't (e.g. later chargebacks).
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty) and add a Grafana dashboard.
 - Protect `/api/admin/**` and `/actuator/**`.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay; this demo assumes a clean start.
