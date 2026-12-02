@@ -36,6 +36,7 @@ demo:
     fake-error-rate: 0.2       # share of status polls that get a 503
   merchant:
     webhook-secret: change-me
+    require-https-callbacks: false   # true in production; the demo's fake merchant is plain http on localhost
     fake-failure-rate: 0.4     # share of webhook deliveries the fake merchant rejects
   email:
     mode: log                  # log | smtp

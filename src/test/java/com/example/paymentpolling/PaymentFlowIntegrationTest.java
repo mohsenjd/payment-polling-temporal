@@ -106,6 +106,49 @@ class PaymentFlowIntegrationTest {
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
+    @Test
+    void validationErrorsNameTheFieldAndReason() {
+        var res = post(request("25.00", "EUR", "http://169.254.169.254/latest/meta-data/"));
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(errors(res)).containsEntry("merchantCallbackUrl", "must not point at a local, private or internal address");
+
+        assertThat(errors(post(request("25.999", "EUR", null)))).containsEntry("amount", "must have at most 2 decimal places in EUR");
+        assertThat(errors(post(request("100.50", "JPY", null)))).containsEntry("amount", "must be a whole number in JPY");
+        assertThat(errors(post(request("10.00", "XYZ", null)))).containsEntry("currency", "must be an ISO 4217 currency code, e.g. EUR");
+        assertThat(errors(post(request("10.00", "XAU", null)))).containsKey("currency");
+        assertThat(errors(post(request("10.000", "KWD", null)))).containsKey("currency");
+        assertThat(errors(post(request("123456789012345678.00", "EUR", null)))).containsEntry("amount", "is too large");
+    }
+
+    @Test
+    void acceptsExactAmountsInEachCurrencyAndNormalisesCode() {
+        assertThat(post(request("100", "JPY", null)).getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(post(request("100.00", "JPY", null)).getStatusCode()).isEqualTo(HttpStatus.CREATED); // still a whole number
+        var res = post(request("12.5", "eur", null));
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(res.getBody()).containsEntry("currency", "EUR");
+    }
+
+    private Map<String, Object> request(String amount, String currency, String callbackUrl) {
+        var body = new java.util.HashMap<String, Object>(Map.of("merchantId", "m_it", "amount", new BigDecimal(amount),
+                "currency", currency, "customerEmail", "buyer@example.com"));
+        if (callbackUrl != null) {
+            body.put("merchantCallbackUrl", callbackUrl);
+        }
+        return body;
+    }
+
+    @SuppressWarnings({"rawtypes"})
+    private org.springframework.http.ResponseEntity<Map> post(Map<String, Object> body) {
+        return http.postForEntity("/api/payments", body, Map.class);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Map<String, String> errors(org.springframework.http.ResponseEntity<Map> res) {
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        return (Map<String, String>) res.getBody().get("errors");
+    }
+
     private UUID create(String amount) {
         var res = http.postForEntity("/api/payments", Map.of(
                 "merchantId", "m_it",

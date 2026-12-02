@@ -13,6 +13,7 @@ import io.temporal.client.WorkflowNotFoundException;
 import io.temporal.client.WorkflowOptions;
 import io.grpc.Context;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -61,7 +62,7 @@ public class PaymentService {
      */
     public Payment create(CreatePaymentRequest req) {
         String callback = Optional.ofNullable(req.merchantCallbackUrl()).filter(s -> !s.isBlank()).orElse(defaultCallbackUrl);
-        Payment payment = payments.save(new Payment(req.merchantId(), req.amount(), req.currency().toUpperCase(),
+        Payment payment = payments.save(new Payment(req.merchantId(), req.amount(), req.currency().trim().toUpperCase(Locale.ROOT),
                 req.customerEmail(), callback));
         metrics.paymentCreated();
         try {

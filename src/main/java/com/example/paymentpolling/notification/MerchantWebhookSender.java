@@ -3,6 +3,8 @@ package com.example.paymentpolling.notification;
 import com.example.paymentpolling.merchant.MerchantNotification;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.UncheckedIOException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
@@ -22,9 +24,11 @@ public class MerchantWebhookSender {
     private final RestClient http;
     private final ObjectMapper json;
     private final byte[] secret;
+    private final CallbackUrlPolicy policy;
 
-    public MerchantWebhookSender(RestClient.Builder builder, ObjectMapper json,
+    public MerchantWebhookSender(RestClient.Builder builder, ObjectMapper json, CallbackUrlPolicy policy,
                                  @Value("${demo.merchant.webhook-secret}") String secret) {
+        this.policy = policy;
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
         factory.setReadTimeout(Duration.ofSeconds(10));
@@ -33,7 +37,19 @@ public class MerchantWebhookSender {
         this.secret = secret.getBytes(StandardCharsets.UTF_8);
     }
 
+    /**
+     * @throws CallbackUrlPolicy.UnsafeCallbackUrlException if the URL may not be called (final; don't retry)
+     */
     public void send(String url, MerchantNotification event) {
+        // Re-checked on every attempt: the host may resolve differently than when the payment was created,
+        // and rows stored before the check existed were never validated.
+        try {
+            policy.problem(url).ifPresent(problem -> {
+                throw new CallbackUrlPolicy.UnsafeCallbackUrlException("Merchant callback URL " + problem);
+            });
+        } catch (UnknownHostException e) {
+            throw new UncheckedIOException("Merchant callback host does not resolve (will retry)", e);
+        }
         String body;
         try {
             body = json.writeValueAsString(event);

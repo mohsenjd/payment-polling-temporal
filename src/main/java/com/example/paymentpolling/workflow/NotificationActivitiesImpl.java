@@ -3,6 +3,7 @@ package com.example.paymentpolling.workflow;
 import com.example.paymentpolling.deadletter.NotificationChannel;
 import com.example.paymentpolling.merchant.MerchantNotification;
 import com.example.paymentpolling.metrics.PaymentMetrics;
+import com.example.paymentpolling.notification.CallbackUrlPolicy;
 import com.example.paymentpolling.notification.EmailSender;
 import com.example.paymentpolling.notification.MerchantWebhookSender;
 import com.example.paymentpolling.payment.Payment;
@@ -18,6 +19,8 @@ import org.springframework.stereotype.Component;
 @Component
 @ActivityImpl(taskQueues = TaskQueues.NOTIFICATIONS)
 public class NotificationActivitiesImpl implements NotificationActivities {
+
+    public static final String UNSAFE_CALLBACK_URL = "UnsafeCallbackUrl";
 
     private static final Logger log = LoggerFactory.getLogger(NotificationActivitiesImpl.class);
 
@@ -61,7 +64,14 @@ public class NotificationActivitiesImpl implements NotificationActivities {
                 p.getId(), p.getMerchantId(), p.getAmount(), p.getCurrency(), p.getStatus().name(),
                 p.getFailureReason(), p.getFinalizedAt());
         log.info("Notifying merchant {} about {} (attempt {})", p.getMerchantId(), event.eventId(), attempt);
-        attempt(NotificationChannel.MERCHANT_WEBHOOK, () -> webhook.send(p.getMerchantCallbackUrl(), event));
+        attempt(NotificationChannel.MERCHANT_WEBHOOK, () -> {
+            try {
+                webhook.send(p.getMerchantCallbackUrl(), event);
+            } catch (CallbackUrlPolicy.UnsafeCallbackUrlException e) {
+                // Retrying won't make the URL safe: fail now so it is dead-lettered right away.
+                throw ApplicationFailure.newNonRetryableFailure(e.getMessage(), UNSAFE_CALLBACK_URL);
+            }
+        });
     }
 
     private void attempt(NotificationChannel channel, Runnable send) {
