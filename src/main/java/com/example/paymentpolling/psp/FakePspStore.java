@@ -1,0 +1,86 @@
+package com.example.paymentpolling.psp;
+
+import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+
+/**
+ * Where the fake provider keeps its payments: a Postgres table, so they survive an app restart
+ * (a real provider doesn't forget payments when our app restarts).
+ */
+@Component
+class FakePspStore {
+
+    record FakePayment(String reference, String clientReference, BigDecimal amount, String currency,
+                       Instant createdAt, Instant settlesAt, PspStatus finalStatus, boolean lost) {
+
+        boolean settled(Instant now) {
+            return finalStatus != null && !now.isBefore(settlesAt);
+        }
+
+        /** When the status last changed, as the changes feed reports it. */
+        Instant updatedAt(Instant now) {
+            return settled(now) ? settlesAt : createdAt;
+        }
+    }
+
+    private static final String COLUMNS =
+            "reference, client_reference, amount, currency, created_at, settles_at, final_status, lost";
+
+    private final JdbcClient jdbc;
+
+    FakePspStore(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /** Stores {@code candidate} unless a payment with this idempotency key exists; returns whichever is stored. */
+    FakePayment createIfAbsent(String idempotencyKey, FakePayment candidate) {
+        jdbc.sql("insert into fake_psp_payments (" + COLUMNS + ", idempotency_key) "
+                        + "values (:ref, :client, :amount, :currency, :created, :settles, :status, :lost, :key) "
+                        + "on conflict (idempotency_key) do nothing")
+                .param("ref", candidate.reference())
+                .param("client", candidate.clientReference())
+                .param("amount", candidate.amount())
+                .param("currency", candidate.currency())
+                .param("created", Timestamp.from(candidate.createdAt()))
+                .param("settles", Timestamp.from(candidate.settlesAt()))
+                .param("status", candidate.finalStatus() == null ? null : candidate.finalStatus().name())
+                .param("lost", candidate.lost())
+                .param("key", idempotencyKey)
+                .update();
+        return jdbc.sql("select " + COLUMNS + " from fake_psp_payments where idempotency_key = ?")
+                .param(idempotencyKey).query(FakePspStore::map).single();
+    }
+
+    Optional<FakePayment> byReference(String reference) {
+        return jdbc.sql("select " + COLUMNS + " from fake_psp_payments where reference = ?")
+                .param(reference).query(FakePspStore::map).optional();
+    }
+
+    Optional<FakePayment> byClientReference(String clientReference) {
+        return jdbc.sql("select " + COLUMNS + " from fake_psp_payments where client_reference = ? and not lost limit 1")
+                .param(clientReference).query(FakePspStore::map).optional();
+    }
+
+    /** Payments whose status may have changed at or after {@code since} (created or settling then); caller refines. */
+    List<FakePayment> changedSince(Instant since) {
+        Timestamp t = Timestamp.from(since);
+        return jdbc.sql("select " + COLUMNS + " from fake_psp_payments "
+                        + "where not lost and (created_at >= :t or (final_status is not null and settles_at >= :t))")
+                .param("t", t).query(FakePspStore::map).list();
+    }
+
+    private static FakePayment map(ResultSet rs, int row) throws SQLException {
+        String status = rs.getString("final_status");
+        return new FakePayment(rs.getString("reference"), rs.getString("client_reference"), rs.getBigDecimal("amount"),
+                rs.getString("currency"), rs.getTimestamp("created_at").toInstant(),
+                rs.getTimestamp("settles_at").toInstant(), status == null ? null : PspStatus.valueOf(status),
+                rs.getBoolean("lost"));
+    }
+}

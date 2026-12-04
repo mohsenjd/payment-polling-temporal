@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
+import com.example.paymentpolling.psp.FakePspStore.FakePayment;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -26,13 +27,15 @@ import org.springframework.web.bind.annotation.*;
  *   <li>A payment sits in PROCESSING / REQUIRES_ACTION for a random 5–45 s (configurable), then settles.</li>
  *   <li>Amount ending in <b>.13</b> is always DECLINED; ending in <b>.99</b> never settles (shows expiry);
  *       ending in <b>.98</b> SUCCEEDS only after {@code demo.psp.fake-late-settle} (4 min), i.e. after our
- *       polling gave up (shows reconciliation of a late success).</li>
+ *       polling gave up (shows reconciliation of a late success); ending in <b>.97</b> is accepted and then
+ *       "lost": status reads and lookups answer 404 (shows giving up on a reference the provider doesn't know).</li>
  *   <li>{@code GET /payments?clientReference=…} finds a payment by our id.</li>
  *   <li>Amount over <b>10,000</b> is rejected at creation with 422 (shows a non-retryable rejection).</li>
  *   <li>Otherwise 85 % SUCCEEDED, 15 % DECLINED (configurable).</li>
  *   <li>{@code GET /payments/changes?since=…} lists status changes in bulk, with cursor paging.</li>
  *   <li>Creates, status reads and the changes feed fail with 503 some of the time (shows activity retries).
  *       Creates are idempotent by {@code Idempotency-Key}, like a real provider.</li>
+ *   <li>Its payments live in Postgres ({@link FakePspStore}), so it still knows them after an app restart.</li>
  * </ul>
  */
 @RestController
@@ -41,37 +44,25 @@ public class FakePspController {
 
     private static final Logger log = LoggerFactory.getLogger(FakePspController.class);
 
-    private record FakePayment(String reference, String clientReference, BigDecimal amount, String currency,
-                               Instant createdAt, Instant settlesAt, PspStatus finalStatus) {
-
-        boolean settled(Instant now) {
-            return finalStatus != null && !now.isBefore(settlesAt);
-        }
-
-        /** When the status last changed, as the changes feed reports it. */
-        Instant updatedAt(Instant now) {
-            return settled(now) ? settlesAt : createdAt;
-        }
-    }
-
     /** Calls per endpoint, so the two polling modes can be compared (GET /fake-psp/stats). */
     private final Map<String, AtomicLong> calls = new ConcurrentHashMap<>();
 
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("10000");
 
-    private final Map<String, FakePayment> byReference = new ConcurrentHashMap<>();
-    private final Map<String, String> byIdempotencyKey = new ConcurrentHashMap<>();
+    private final FakePspStore store;
     private final double errorRate;
     private final double successRate;
     private final Duration minSettle;
     private final Duration maxSettle;
     private final Duration lateSettle;
 
-    public FakePspController(@Value("${demo.psp.fake-error-rate:0.2}") double errorRate,
-                             @Value("${demo.psp.fake-success-rate:0.85}") double successRate,
-                             @Value("${demo.psp.fake-settle-min:5s}") Duration minSettle,
-                             @Value("${demo.psp.fake-settle-max:45s}") Duration maxSettle,
-                             @Value("${demo.psp.fake-late-settle:4m}") Duration lateSettle) {
+    FakePspController(FakePspStore store,
+                      @Value("${demo.psp.fake-error-rate:0.2}") double errorRate,
+                      @Value("${demo.psp.fake-success-rate:0.85}") double successRate,
+                      @Value("${demo.psp.fake-settle-min:5s}") Duration minSettle,
+                      @Value("${demo.psp.fake-settle-max:45s}") Duration maxSettle,
+                      @Value("${demo.psp.fake-late-settle:4m}") Duration lateSettle) {
+        this.store = store;
         this.lateSettle = lateSettle;
         this.errorRate = errorRate;
         this.successRate = successRate;
@@ -93,21 +84,24 @@ public class FakePspController {
             log.info("[fake-psp] simulating 503 on create for {}", req.clientReference());
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         }
-        String reference = byIdempotencyKey.computeIfAbsent(idempotencyKey, k -> {
-            var rnd = ThreadLocalRandom.current();
-            int cents = req.amount().remainder(BigDecimal.ONE).movePointRight(2).intValue();
-            PspStatus outcome = cents == 13 ? PspStatus.DECLINED
-                    : cents == 99 ? null // never settles
-                    : cents == 98 ? PspStatus.SUCCEEDED // but late, see below
-                    : rnd.nextDouble() < successRate ? PspStatus.SUCCEEDED : PspStatus.DECLINED;
-            Instant settlesAt = cents == 98 ? Instant.now().plus(lateSettle)
-                    : Instant.now().plusMillis(rnd.nextLong(minSettle.toMillis(), maxSettle.toMillis() + 1));
-            String ref = "psp_" + Long.toHexString(rnd.nextLong() & Long.MAX_VALUE);
-            byReference.put(ref, new FakePayment(ref, req.clientReference(), req.amount(), req.currency(), Instant.now(), settlesAt, outcome));
-            log.info("[fake-psp] created {} -> will settle as {} at {}", ref, outcome == null ? "NEVER" : outcome, settlesAt);
-            return ref;
-        });
-        return ResponseEntity.ok(view(byReference.get(reference)));
+        var rnd = ThreadLocalRandom.current();
+        int cents = req.amount().remainder(BigDecimal.ONE).movePointRight(2).intValue();
+        PspStatus outcome = cents == 13 ? PspStatus.DECLINED
+                : cents == 99 ? null // never settles
+                : cents == 98 ? PspStatus.SUCCEEDED // but late, see below
+                : rnd.nextDouble() < successRate ? PspStatus.SUCCEEDED : PspStatus.DECLINED;
+        Instant settlesAt = cents == 98 ? Instant.now().plus(lateSettle)
+                : Instant.now().plusMillis(rnd.nextLong(minSettle.toMillis(), maxSettle.toMillis() + 1));
+        String ref = "psp_" + Long.toHexString(rnd.nextLong() & Long.MAX_VALUE);
+        boolean lost = cents == 97;
+        // The outcome is drawn now but only stored if this key is new: a retried create gets the original.
+        FakePayment p = store.createIfAbsent(idempotencyKey, new FakePayment(ref, req.clientReference(), req.amount(),
+                req.currency(), Instant.now(), settlesAt, outcome, lost));
+        if (p.reference().equals(ref)) {
+            log.info("[fake-psp] created {} -> {}", ref, lost ? "will forget it (404 from now on)"
+                    : "will settle as " + (outcome == null ? "NEVER" : outcome) + " at " + settlesAt);
+        }
+        return ResponseEntity.ok(view(p));
     }
 
     @GetMapping("/payments/{reference}")
@@ -117,8 +111,10 @@ public class FakePspController {
             log.info("[fake-psp] simulating 503 for {}", reference);
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         }
-        FakePayment p = byReference.get(reference);
-        return p == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(view(p));
+        return store.byReference(reference)
+                .filter(p -> !p.lost())
+                .map(p -> ResponseEntity.ok(view(p)))
+                .orElse(ResponseEntity.notFound().build());
     }
 
     /** Lookup by our id (clientReference), for payments whose create response never reached us. */
@@ -129,9 +125,7 @@ public class FakePspController {
             log.info("[fake-psp] simulating 503 on lookup of {}", clientReference);
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
         }
-        return byReference.values().stream()
-                .filter(p -> clientReference.equals(p.clientReference()))
-                .findFirst()
+        return store.byClientReference(clientReference)
                 .map(p -> ResponseEntity.ok(view(p)))
                 .orElse(ResponseEntity.notFound().build());
     }
@@ -153,7 +147,7 @@ public class FakePspController {
         Instant now = Instant.now();
         Comparator<PspChange> order = Comparator.comparing(PspChange::updatedAt).thenComparing(PspChange::reference);
         PspChange after = cursor == null ? null : decodeCursor(cursor);
-        List<PspChange> matching = byReference.values().stream()
+        List<PspChange> matching = store.changedSince(since).stream()
                 .map(p -> {
                     PspPaymentResponse v = view(p);
                     return new PspChange(p.reference(), p.clientReference(), v.status(), v.declineReason(), p.updatedAt(now));

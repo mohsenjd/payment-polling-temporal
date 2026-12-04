@@ -32,7 +32,7 @@ class PaymentTrackingWorkflowTest {
 
     private static final PollingConfig FAST = new PollingConfig(0,
             Duration.ofSeconds(2).toMillis(), 2.0, Duration.ofSeconds(30).toMillis(),
-            Duration.ofMinutes(5).toMillis(), 1000);
+            Duration.ofMinutes(5).toMillis(), 1000, 3);
 
     private static final BigDecimal AMOUNT = new BigDecimal("25.00");
 
@@ -117,6 +117,37 @@ class PaymentTrackingWorkflowTest {
         when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
 
         String id = run("psp_4");
+
+        verify(payments).finalizePayment(id, PaymentStatus.SUCCEEDED, null);
+    }
+
+    @Test
+    void referenceTheProviderDoesNotKnowStopsPollingEarlyAsExpired() {
+        when(psp.fetchStatus("psp_gone")).thenThrow(unknownReference());
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+
+        long start = env.currentTimeMillis();
+        String id = run("psp_gone");
+
+        verify(psp, times(3)).fetchStatus("psp_gone"); // the limit, not a poll every few seconds for 5 minutes
+        assertThat(env.currentTimeMillis() - start).isLessThan(FAST.timeoutMs());
+        verify(payments).finalizePayment(eq(id), eq(PaymentStatus.EXPIRED), contains("does not recognise reference psp_gone"));
+        verify(notifications).sendCustomerEmail(id);
+        verify(notifications).notifyMerchant(id);
+    }
+
+    @Test
+    void onlyUnknownRepliesInARowCountAndOutagesDoNotResetThem() {
+        when(psp.fetchStatus("psp_flaky"))
+                .thenThrow(unknownReference(), unknownReference())          // 2 in a row
+                .thenReturn(status(PspStatus.PROCESSING))                   // a real answer resets the count
+                .thenThrow(unknownReference())
+                .thenThrow(ApplicationFailure.newNonRetryableFailure("down", "Outage")) // neither resets nor counts
+                .thenThrow(unknownReference())
+                .thenReturn(status(PspStatus.SUCCEEDED));
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+
+        String id = run("psp_flaky");
 
         verify(payments).finalizePayment(id, PaymentStatus.SUCCEEDED, null);
     }
@@ -218,7 +249,7 @@ class PaymentTrackingWorkflowTest {
 
     /** Bulk-mode schedule: first own poll only after 60s. */
     private static final PollingConfig BULK = new PollingConfig(Duration.ofSeconds(60).toMillis(),
-            Duration.ofSeconds(60).toMillis(), 2.0, Duration.ofMinutes(5).toMillis(), Duration.ofMinutes(30).toMillis(), 1000);
+            Duration.ofSeconds(60).toMillis(), 2.0, Duration.ofMinutes(5).toMillis(), Duration.ofMinutes(30).toMillis(), 1000, 3);
 
     @Test
     void pushedFinalUpdateCompletesWithoutAnyPoll() throws Exception {
@@ -300,6 +331,10 @@ class PaymentTrackingWorkflowTest {
 
     private static PspPaymentResponse status(PspStatus s) {
         return new PspPaymentResponse("ref", "client", BigDecimal.TEN, "EUR", s, null);
+    }
+
+    private static ApplicationFailure unknownReference() {
+        return ApplicationFailure.newNonRetryableFailure("Provider does not know it", PspActivitiesImpl.UNKNOWN_PAYMENT);
     }
 
     private static PspPaymentResponse declined() {

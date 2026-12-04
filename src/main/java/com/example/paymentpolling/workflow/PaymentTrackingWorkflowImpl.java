@@ -25,6 +25,9 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
 
     private static final Logger log = Workflow.getLogger(PaymentTrackingWorkflowImpl.class);
 
+    /** Version marker: workflows that polled before this change keep polling an unknown reference until the deadline. */
+    static final String STOP_ON_UNKNOWN_REFERENCE = "stop-on-unknown-reference";
+
     /** One "poll" = up to ~1 minute of quick retries for transient provider errors. */
     private final PspActivities psp = Workflow.newActivityStub(PspActivities.class,
             ActivityOptions.newBuilder()
@@ -62,6 +65,7 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
     private int pollErrors;
     private String lastPspStatus;
     private long nextPollAtMs;
+    private int unknownInARow;
 
     @Override
     public void track(TrackPaymentInput in) {
@@ -106,6 +110,15 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
                     default -> PaymentStatus.FAILED;
                 };
                 complete(in.paymentId(), status, res.declineReason());
+                return;
+            }
+
+            // The provider keeps saying it has no such payment: further polls won't change that. Stop early as
+            // EXPIRED (not FAILED: we can't prove no money moved), which hands it to reconciliation.
+            if (unknownInARow >= cfg.effectiveUnknownReferenceLimit()
+                    && Workflow.getVersion(STOP_ON_UNKNOWN_REFERENCE, Workflow.DEFAULT_VERSION, 1) >= 1) {
+                complete(in.paymentId(), PaymentStatus.EXPIRED, "Provider does not recognise reference " + pspReference
+                        + " (" + unknownInARow + " checks in a row)");
                 return;
             }
 
@@ -164,15 +177,25 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
         return reference;
     }
 
-    /** Returns null when the provider could not be reached even after retries; the loop just tries again later. */
+    /**
+     * Returns null when the provider could not be reached even after retries, or said it doesn't know the reference;
+     * the loop tries again later. Only an actual answer resets the run of "unknown" replies; outages don't.
+     */
     private PspPaymentResponse poll(String pspReference) {
         try {
             PspPaymentResponse res = psp.fetchStatus(pspReference);
             polls++;
+            unknownInARow = 0;
             lastPspStatus = res.status().name();
             return res;
         } catch (ActivityFailure e) {
             pollErrors++;
+            if (e.getCause() instanceof ApplicationFailure af && PspActivitiesImpl.UNKNOWN_PAYMENT.equals(af.getType())) {
+                unknownInARow++;
+                lastPspStatus = "UNKNOWN_REFERENCE";
+                log.warn("Provider does not know {} ({} in a row)", pspReference, unknownInARow);
+                return null;
+            }
             lastPspStatus = "POLL_ERROR";
             log.warn("Polling {} failed after retries, will try again on schedule: {}", pspReference, e.getCause().getMessage());
             return null;

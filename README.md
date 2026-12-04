@@ -114,6 +114,7 @@ Create payments. The fake provider decides the outcome from the cents:
 | `.13` | DECLINED → payment `FAILED` |
 | `.99` | never settles → payment `EXPIRED` after 3 min |
 | `.98` | settles as SUCCEEDED after 4 min, i.e. *after* we expired it → see [Reconciliation](#reconciliation) |
+| `.97` | accepted, then "lost": the provider answers 404 for it → payment `EXPIRED` after 3 checks (seconds, not 3 min), and reconciliation flags it |
 | over `10000` | rejected at creation (422) → payment `FAILED`, no polling |
 | anything else | 85% SUCCEEDED, 15% DECLINED, after 5–45 s |
 
@@ -131,7 +132,7 @@ poll, retry, timer and notification in its history.
 
 Things to try:
 
-- **Kill the app while payments are pending, start it again.** Polling resumes where it left off; no payment is lost or polled twice.
+- **Kill the app while payments are pending, start it again.** Polling resumes where it left off; no payment is lost or polled twice. (The fake provider keeps its payments in Postgres, table `fake_psp_payments`, so it still knows them after the restart, like a real provider would.)
 - **`docker compose stop temporal`, create a payment, `docker compose start temporal`.** The API still answers `201` in ~3s with a PENDING payment that has no provider reference; within ~30s `PendingPaymentStarter` logs `Recovered payment …` and the payment is submitted and tracked normally.
 - Watch the logs for `simulating 503` (provider) and `simulating 500` (merchant) and the retries that follow.
 - Look at the data: `docker compose exec postgres psql -U payments -c 'select amount, status, psp_reference, failure_reason from payments'`.
@@ -255,8 +256,12 @@ payments: their reconciliations end as `NEEDS_ACTION` with provider status `UNKN
 - `PaymentTrackingWorkflowTest` runs the real workflow against Temporal's in-memory time-skipping
   test server (minutes of timers pass in milliseconds) with mocked activities: submission (success,
   transient errors, rejection, provider unreachable), success after several polls, decline, expiry,
-  provider outage, already-finalized, merchant outage, and bulk-mode signals (result pushed before
+  provider outage, a reference the provider doesn't know (stops after 3 in a row; real answers reset the count,
+  outages don't), already-finalized, merchant outage, and bulk-mode signals (result pushed before
   any poll, duplicate signals, fallback poll when the feed stays silent).
+- `PaymentTrackingReplayTest` replays histories recorded with earlier workflow code (`src/test/resources/histories`)
+  against the current code, so a change that would break running workflows fails the build. Add a history whenever
+  workflow logic changes.
 - `PspSyncWorkflowTest`: the bulk sync reads every page, then moves the watermark (with overlap);
   a failed pass leaves the watermark in place so nothing is skipped; continue-as-new carries state.
 - `BulkPollingIntegrationTest`: 12 payments in bulk mode settle through the changes feed over real
@@ -265,7 +270,7 @@ payments: their reconciliations end as `NEEDS_ACTION` with provider status `UNKN
 - `PaymentActivitiesImplTest`: DB activities are idempotent and fail loudly for unknown payments.
 - `ReconciliationWorkflowTest` (time-skipping): a late decline closes itself; a never-submitted payment is looked
   up for the whole window; a late success waits days for a person, then accept marks it and notifies; an
-  unconfirmed one can't be accepted, only resolved.
+  unconfirmed one can't be accepted, only resolved; a reference the provider no longer knows is flagged as such.
 - `ReconciliationIntegrationTest`: `.98` expires, settles late, is flagged, accepted → `SUCCEEDED` and the merchant
   gets both events; `.99` is flagged, refused for accept with a reason, resolved with a note.
 - `NotificationReplayWorkflowTest`: a replay that succeeds closes the dead letter; one that gives up
@@ -291,6 +296,7 @@ and the Hibernate schema validation are exercised on every build.
 | Applying status twice | `PaymentRepository.finalizeIfPending` only updates rows still `PENDING`; notifications are only sent by the call that made the change. A 0-row update for a payment that doesn't exist fails the workflow loudly instead of being treated as "already done". |
 | Finalize committed, but the activity result was lost | E.g. the worker crashes right after the commit, so Temporal retries the activity and the retry updates 0 rows. `finalized_by` stores the workflow ID that made the change; when the retry finds its own ID there it still returns "changed", so the customer and merchant are notified. A payment finalized by someone else (or before this column existed) still returns "unchanged". |
 | Provider rejects the payment | 4xx (except 408/429) on create is non-retryable → payment `FAILED` with the provider's reason. Provider unreachable until the deadline → `EXPIRED` (unknown outcome, flag for reconciliation). |
+| Provider doesn't know our reference | A 404 on a status read is not retried. After `demo.polling.unknown-reference-limit` (3) such answers in a row, polling stops and the payment is `EXPIRED` with the reason, instead of polling a dead reference until the deadline; reconciliation then flags it (`UNKNOWN_REFERENCE`) for a person. A real answer resets the count, an outage doesn't. Not `FAILED`: we can't prove no money moved. Workflows that started before this change keep the old behaviour (`Workflow.getVersion`). |
 | Client retries `POST /api/payments` (timeout, network blip) | Send an `Idempotency-Key` header (e.g. a UUID per checkout attempt). Same merchant + key + request → the original payment, `201` with `Idempotent-Replayed: true`; same key with a different request → `422`. A unique index on `(merchant_id, idempotency_key)` makes concurrent retries create exactly one payment. The request is compared by a SHA-256 of its normalised fields, so `25` and `25.00` match. Keys are kept with the payment, not expired. Without the header, every request creates a payment. |
 | Caller-supplied callback URL (SSRF) | `merchantCallbackUrl` must be http(s) (`demo.merchant.require-https-callbacks=true` for https only), without credentials, and must not resolve to a loopback, private, link-local (cloud metadata), CGNAT or unique-local address. Checked on create (400) and again before every webhook attempt; an unsafe URL is dead-lettered without retrying. POST redirects aren't followed. DNS rebinding between the check and the request is not covered: in production, also send webhooks through an egress proxy. The configured default URL is exempt. |
 | Amounts and currencies | `currency` must be an ISO 4217 code (any case, stored upper-case), and `amount` may have at most that currency's decimal places (JPY 0, EUR 2), so nothing is rounded. 3-decimal currencies (KWD, BHD, …) are rejected until `payments.amount` stores more than 2 decimals. Validation errors come back as a problem detail with an `errors` map naming each field. |
@@ -313,6 +319,7 @@ and the Hibernate schema validation are exercised on every build.
   the provider's daily settlement report, which catches what status checks can't (e.g. later chargebacks).
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty) and add a Grafana dashboard.
 - Protect `/api/admin/**` and `/actuator/**`.
-- Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay; this demo assumes a clean start.
+- Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start.
+- Raise `unknown-reference-limit` if your provider's reads can lag right after a create (a fresh reference may 404 briefly).
 - For very large change volumes, signal in batches or with `SignalWithStart`, and size `page-size` / `sync-interval` against the provider's rate limit.
 - Store the merchant webhook secret per merchant, in a secret manager.

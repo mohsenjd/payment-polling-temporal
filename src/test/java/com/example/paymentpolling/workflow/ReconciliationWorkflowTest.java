@@ -14,6 +14,7 @@ import com.example.paymentpolling.reconciliation.ReconciliationStatus;
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowOptions;
 import io.temporal.client.WorkflowStub;
+import io.temporal.failure.ApplicationFailure;
 import io.temporal.testing.TestWorkflowEnvironment;
 import io.temporal.worker.Worker;
 import java.math.BigDecimal;
@@ -120,6 +121,20 @@ class ReconciliationWorkflowTest {
         verify(db, never()).acceptLateSuccess(anyString());
         verify(db).resolve(paymentId, "cancelled at provider");
         verifyNoInteractions(notifications);
+    }
+
+    @Test
+    void referenceTheProviderNoLongerKnowsNeedsAPersonAndSaysSo() {
+        when(psp.fetchStatus("psp_1")).thenThrow(
+                ApplicationFailure.newNonRetryableFailure("Provider does not know psp_1", PspActivitiesImpl.UNKNOWN_PAYMENT));
+
+        WorkflowStub stub = start("psp_1");
+        awaitPhase(stub, "NEEDS_ACTION");
+
+        verify(db).recordOutcome(eq(paymentId), eq(ReconciliationStatus.NEEDS_ACTION), eq("UNKNOWN_REFERENCE"), eq("psp_1"),
+                contains("does not recognise reference psp_1"));
+        stub.signal("resolve", "provider confirmed it was never charged");
+        stub.getResult(Void.class);
     }
 
     @Test

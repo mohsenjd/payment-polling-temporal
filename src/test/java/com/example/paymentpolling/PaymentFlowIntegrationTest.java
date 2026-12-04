@@ -39,6 +39,7 @@ class PaymentFlowIntegrationTest {
     @Autowired TestRestTemplate http;
     @Autowired PaymentRepository payments;
     @Autowired FakeMerchantController merchant;
+    @Autowired org.springframework.jdbc.core.simple.JdbcClient jdbc;
 
     @Test
     void succeededPaymentIsStoredAndMerchantNotified() {
@@ -69,6 +70,34 @@ class PaymentFlowIntegrationTest {
         var row = payments.findById(id).orElseThrow();
         assertThat(row.getPspReference()).isNull();
         assertThat(row.getFailureReason()).isEqualTo("Rejected by provider: amount_too_large");
+    }
+
+    @Test
+    void referenceTheProviderLosesExpiresEarlyInsteadOfPollingForMinutes() {
+        UUID id = create("10.97"); // fake provider accepts it, then answers 404 for it
+
+        // Polling timeout here is the default 3 minutes; the third "unknown" ends it within seconds.
+        await().atMost(Duration.ofSeconds(30)).until(() -> payments.findById(id).orElseThrow().getStatus() == PaymentStatus.EXPIRED);
+        var row = payments.findById(id).orElseThrow();
+        assertThat(row.getFailureReason()).startsWith("Provider does not recognise reference " + row.getPspReference());
+        awaitMerchantEvent(id + ":EXPIRED");
+    }
+
+    @Test
+    void fakeProviderStoresPaymentsInPostgresAndCreatesAreIdempotent() {
+        var headers = new org.springframework.http.HttpHeaders();
+        headers.set("Idempotency-Key", "fake-psp-it-" + UUID.randomUUID());
+        var body = Map.of("clientReference", UUID.randomUUID().toString(), "amount", new BigDecimal("12.00"), "currency", "EUR");
+        var req = new org.springframework.http.HttpEntity<>(body, headers);
+
+        var first = http.postForEntity("/fake-psp/payments", req, Map.class);
+        var retry = http.postForEntity("/fake-psp/payments", req, Map.class);
+
+        assertThat(retry.getBody().get("reference")).isEqualTo(first.getBody().get("reference"));
+        assertThat(retry.getBody().get("status")).isEqualTo(first.getBody().get("status"));
+        // In the database, not in memory: it is still known after an app restart.
+        assertThat(jdbc.sql("select count(*) from fake_psp_payments where reference = ?")
+                .param(first.getBody().get("reference")).query(Long.class).single()).isEqualTo(1L);
     }
 
     @Test

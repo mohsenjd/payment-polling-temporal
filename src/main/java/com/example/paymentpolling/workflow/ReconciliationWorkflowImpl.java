@@ -7,6 +7,7 @@ import com.example.paymentpolling.reconciliation.ReconciliationStatus;
 import io.temporal.activity.ActivityOptions;
 import io.temporal.common.RetryOptions;
 import io.temporal.failure.ActivityFailure;
+import io.temporal.failure.ApplicationFailure;
 import io.temporal.spring.boot.WorkflowImpl;
 import io.temporal.workflow.Async;
 import io.temporal.workflow.Promise;
@@ -49,6 +50,7 @@ public class ReconciliationWorkflowImpl implements ReconciliationWorkflow {
     private boolean acceptable;      // only a late success can be accepted
     private boolean acceptRequested;
     private String resolveNote;
+    private boolean referenceUnknown; // the provider's last answer for our reference was "no such payment"
 
     @Override
     public void reconcile(Input in) {
@@ -92,9 +94,15 @@ public class ReconciliationWorkflowImpl implements ReconciliationWorkflow {
             detail = "Provider has no payment for this id: it was never submitted";
         } else {
             outcome = ReconciliationStatus.NEEDS_ACTION;
-            providerStatus = last == null ? "UNKNOWN" : last.status().name();
-            detail = "Still no final status at the provider after " + Duration.ofMillis(cfg.windowMs())
-                    + ": check with the provider, then resolve";
+            if (last == null && referenceUnknown) {
+                providerStatus = "UNKNOWN_REFERENCE";
+                detail = "Provider does not recognise reference " + reference
+                        + ": ask the provider what happened to it, then resolve";
+            } else {
+                providerStatus = last == null ? "UNKNOWN" : last.status().name();
+                detail = "Still no final status at the provider after " + Duration.ofMillis(cfg.windowMs())
+                        + ": check with the provider, then resolve";
+            }
         }
         db.recordOutcome(paymentId, outcome, providerStatus, reference, detail);
         if (outcome != ReconciliationStatus.NEEDS_ACTION) {
@@ -148,8 +156,12 @@ public class ReconciliationWorkflowImpl implements ReconciliationWorkflow {
 
     private PspPaymentResponse poll(String reference) {
         try {
-            return psp.fetchStatus(reference);
+            PspPaymentResponse res = psp.fetchStatus(reference);
+            referenceUnknown = false;
+            return res;
         } catch (ActivityFailure e) {
+            referenceUnknown = e.getCause() instanceof ApplicationFailure af
+                    && PspActivitiesImpl.UNKNOWN_PAYMENT.equals(af.getType());
             log.warn("Checking {} at the provider failed, will try again: {}", reference, e.getCause().getMessage());
             return null;
         }

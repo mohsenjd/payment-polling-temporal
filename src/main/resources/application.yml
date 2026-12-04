@@ -63,6 +63,7 @@ demo:
     max-interval: 15s
     timeout: 3m
     polls-before-continue-as-new: 100
+    unknown-reference-limit: 3   # provider says "no such payment" this many polls in a row -> stop polling, EXPIRED
     psp-max-requests-per-second: 20
     bulk:
       sync-interval: 3s

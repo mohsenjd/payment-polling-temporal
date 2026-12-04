@@ -11,7 +11,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  */
 @ConfigurationProperties("demo.polling")
 public record PollingProperties(Mode mode, Duration initialInterval, double backoffCoefficient, Duration maxInterval,
-                                Duration timeout, int pollsBeforeContinueAsNew, double pspMaxRequestsPerSecond, Bulk bulk) {
+                                Duration timeout, int pollsBeforeContinueAsNew, int unknownReferenceLimit,
+                                double pspMaxRequestsPerSecond, Bulk bulk) {
 
     public enum Mode { PER_PAYMENT, BULK }
 
@@ -31,9 +32,9 @@ public record PollingProperties(Mode mode, Duration initialInterval, double back
         if (bulkMode()) {
             Fallback f = bulk.fallback();
             return new PollingConfig(f.firstPollDelay().toMillis(), f.initialInterval().toMillis(), backoffCoefficient,
-                    f.maxInterval().toMillis(), timeout.toMillis(), pollsBeforeContinueAsNew);
+                    f.maxInterval().toMillis(), timeout.toMillis(), pollsBeforeContinueAsNew, unknownReferenceLimit);
         }
         return new PollingConfig(0, initialInterval.toMillis(), backoffCoefficient, maxInterval.toMillis(),
-                timeout.toMillis(), pollsBeforeContinueAsNew);
+                timeout.toMillis(), pollsBeforeContinueAsNew, unknownReferenceLimit);
     }
 }
