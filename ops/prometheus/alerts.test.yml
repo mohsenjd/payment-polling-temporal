@@ -1,0 +1,121 @@
+# Unit tests for alerts.yml: promtool test rules alerts.test.yml (CI runs this).
+# Each test feeds made-up series and checks which alerts fire, and when.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  - name: app not scraped for a minute is critical
+    interval: 15s
+    input_series:
+      - series: 'up{job="payment-polling", instance="app:8080"}'
+        values: '1 0x8'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: PaymentAppDown
+        exp_alerts: []          # down, but not for 1m yet
+      - eval_time: 2m
+        alertname: PaymentAppDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: payment-polling, instance: "app:8080" }
+            exp_annotations:
+              summary: payment-polling is not being scraped
+              description: No workers are polling the provider or sending notifications.
+
+  - name: open dead letters alert per channel
+    interval: 15s
+    input_series:
+      - series: 'dead_letters_open{channel="MERCHANT_WEBHOOK"}'
+        values: '0 2x8'
+      - series: 'dead_letters_open{channel="CUSTOMER_EMAIL"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: NotificationDeadLettered
+        exp_alerts:
+          - exp_labels: { severity: warning, channel: MERCHANT_WEBHOOK }
+            exp_annotations:
+              summary: 2 MERCHANT_WEBHOOK notification(s) gave up
+              description: >-
+                Retries are exhausted. List: GET /api/admin/dead-letters?status=OPEN.
+                Replay (POST /api/admin/dead-letters/{id}/replay) once the endpoint is healthy,
+                or resolve by hand (POST /api/admin/dead-letters/{id}/resolve).
+
+  - name: a pending payment older than 15 minutes means tracking is stuck
+    interval: 1m
+    input_series:
+      - series: 'payments_pending_oldest_age_seconds'
+        values: '0+60x30'       # grows by a minute every minute
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: PaymentTrackingStuck
+        exp_alerts: []
+      - eval_time: 22m          # over 900 s since 16m, for 5m
+        alertname: PaymentTrackingStuck
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: Oldest pending payment is 22m 0s old
+              description: "Workflows are not finalizing payments: check Temporal, workers and PendingPaymentStarter logs."
+
+  - name: expired payments warn, other outcomes don't
+    interval: 1m
+    input_series:
+      - series: 'payments_finalized_total{status="EXPIRED"}'
+        values: '0 0 1 1 1'
+      - series: 'payments_finalized_total{status="SUCCEEDED"}'
+        values: '0 5 10 15 20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PaymentsExpiring
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PaymentsExpiring
+        exp_alerts:
+          - exp_labels: { severity: warning, status: EXPIRED }
+            exp_annotations:
+              summary: Payments expired without a final provider status
+              description: >-
+                Outcome unknown at expiry. Each gets a reconciliation workflow (reconcile-<paymentId>) that keeps
+                asking the provider; PaymentNeedsReconciliation fires if one needs a person.
+
+  - name: a reconciliation waiting for a person is critical after a minute
+    interval: 15s
+    input_series:
+      - series: 'reconciliations_needing_action'
+        values: '0 0 1x8'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: PaymentNeedsReconciliation
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PaymentNeedsReconciliation
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: 1 expired payment(s) need a reconciliation decision
+              description: >-
+                The provider settled a payment after we expired it (money moved, customer was told we could not
+                confirm it), or still has no final status. List: GET /api/admin/reconciliations?status=NEEDS_ACTION.
+                Accept a late success (POST /api/admin/reconciliations/{paymentId}/accept: marks it SUCCEEDED and
+                notifies customer and merchant), or refund it at the provider and resolve with a note
+                (POST /api/admin/reconciliations/{paymentId}/resolve).
+
+  - name: provider error rate over 25% for 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'http_client_requests_seconds_count{uri="/fake-psp/payments/{reference}", outcome="SUCCESS"}'
+        values: '0+60x15'
+      - series: 'http_client_requests_seconds_count{uri="/fake-psp/payments/{reference}", outcome="SERVER_ERROR"}'
+        values: '0+40x15'       # 40 of every 100 calls fail
+      - series: 'http_client_requests_seconds_count{uri="/actuator/health", outcome="SERVER_ERROR"}'
+        values: '0+1000x15'     # not a provider call: must not count
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ProviderErrorRateHigh
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: 40% of provider calls are failing
+              description: "Activities retry, but sustained errors delay payment results and eat into the rate limit."

@@ -1,5 +1,7 @@
 # payment-polling-temporal
 
+[![CI](https://github.com/mohsenjd/payment-polling-temporal/actions/workflows/ci.yml/badge.svg)](https://github.com/mohsenjd/payment-polling-temporal/actions/workflows/ci.yml)
+
 Demo of tracking payments at a **payment provider that has no webhooks**, using one
 [Temporal](https://temporal.io) workflow per payment in a Spring Boot app.
 
@@ -158,7 +160,7 @@ Business metrics are recorded in activities and application code, never in workf
 workflow code re-runs on replay, so counting there would double-count. All counters are
 registered at 0 on startup so `rate()`/`increase()` work before the first event.
 
-Alert rules (`ops/prometheus/alerts.yml`, checked with `promtool`), visible at http://localhost:9090/alerts:
+Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with `promtool test rules`), visible at http://localhost:9090/alerts:
 
 | Alert | Fires when |
 |---|---|
@@ -245,6 +247,16 @@ The fake provider keeps its payments in memory, so after an app restart it no lo
 payments: their reconciliations end as `NEEDS_ACTION` with provider status `UNKNOWN`.
 
 ## Tests
+
+CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request:
+`./mvnw verify` (all tests below, with Testcontainers on the runner's Docker), and
+`promtool check config` plus `promtool test rules ops/prometheus/alerts.test.yml`, which feeds made-up
+metrics to each alert and checks that it fires when it should, with the expected text. To run those locally:
+
+```bash
+docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus --entrypoint /bin/sh \
+  prom/prometheus:v3.15.1 -c 'promtool check config prometheus.yml && promtool test rules alerts.test.yml'
+```
 
 ```bash
 ./mvnw test      # needs Docker (Testcontainers)
