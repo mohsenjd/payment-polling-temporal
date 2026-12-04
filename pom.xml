@@ -68,6 +68,10 @@
         <!-- `./mvnw spring-boot:run` starts docker-compose.yml (Postgres, Temporal, Mailpit) automatically -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-docker-compose</artifactId>
             <optional>true</optional>
         </dependency>

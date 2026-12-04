@@ -44,6 +44,11 @@ import org.springframework.http.HttpStatus;
 class DeadLetterAndMetricsIntegrationTest {
 
     @Autowired TestRestTemplate http;
+
+    /** The demo ops account from application.yml. */
+    private TestRestTemplate ops() {
+        return http.withBasicAuth("ops", "ops-change-me");
+    }
     @Autowired PaymentRepository payments;
     @Autowired DeadLetterRepository deadLetters;
     @Autowired FakeMerchantController merchant;
@@ -60,11 +65,11 @@ class DeadLetterAndMetricsIntegrationTest {
         assertThat(dl.getLastError()).contains("503");
         assertThat(merchant.list()).extracting(MerchantNotification::paymentId).doesNotContain(paymentId);
 
-        var open = http.getForEntity("/api/admin/dead-letters?status=OPEN", List.class);
+        var open = ops().getForEntity("/api/admin/dead-letters?status=OPEN", List.class);
         assertThat(open.getBody()).extracting(o -> ((Map<?, ?>) o).get("id")).contains(dl.getId().toString());
 
         merchant.outage(false);
-        assertThat(http.postForEntity("/api/admin/dead-letters/" + dl.getId() + "/replay", null, Void.class).getStatusCode())
+        assertThat(ops().postForEntity("/api/admin/dead-letters/" + dl.getId() + "/replay", null, Void.class).getStatusCode())
                 .isEqualTo(HttpStatus.ACCEPTED);
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
@@ -72,7 +77,7 @@ class DeadLetterAndMetricsIntegrationTest {
         assertThat(merchant.list()).extracting(MerchantNotification::eventId).containsOnlyOnce(paymentId + ":SUCCEEDED");
 
         // closed dead letters can't be replayed or resolved again
-        assertThat(http.postForEntity("/api/admin/dead-letters/" + dl.getId() + "/resolve", Map.of("note", "x"), String.class)
+        assertThat(ops().postForEntity("/api/admin/dead-letters/" + dl.getId() + "/resolve", Map.of("note", "x"), String.class)
                 .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     }
 
@@ -85,7 +90,7 @@ class DeadLetterAndMetricsIntegrationTest {
                 .orElse(null), java.util.Objects::nonNull);
         merchant.outage(false);
 
-        var res = http.postForEntity("/api/admin/dead-letters/" + dl.getId() + "/resolve",
+        var res = ops().postForEntity("/api/admin/dead-letters/" + dl.getId() + "/resolve",
                 Map.of("note", "merchant confirmed via support ticket"), Map.class);
 
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -101,7 +106,7 @@ class DeadLetterAndMetricsIntegrationTest {
                 assertThat(payments.findById(id).orElseThrow().getStatus()).isEqualTo(PaymentStatus.SUCCEEDED));
 
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-            String body = http.getForObject("/actuator/prometheus", String.class);
+            String body = http.withBasicAuth("prometheus", "metrics-change-me").getForObject("/actuator/prometheus", String.class);
             assertThat(body)
                     .contains("payments_accepted_total")
                     .contains("payments_finalized_total{application=\"payment-polling-temporal\",status=\"SUCCEEDED\"}")

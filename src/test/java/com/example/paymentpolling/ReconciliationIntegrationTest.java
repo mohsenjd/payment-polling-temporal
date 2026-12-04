@@ -15,8 +15,11 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
@@ -41,6 +44,7 @@ import org.springframework.http.HttpStatus;
         "demo.reconciliation.max-interval=500ms",
         "demo.reconciliation.window=4s",
 })
+@ExtendWith(OutputCaptureExtension.class)
 class ReconciliationIntegrationTest {
 
     @Autowired TestRestTemplate http;
@@ -49,7 +53,7 @@ class ReconciliationIntegrationTest {
     @Autowired FakeMerchantController merchant;
 
     @Test
-    void lateSuccessIsFlaggedAndAcceptingItMarksSucceededAndNotifies() {
+    void lateSuccessIsFlaggedAndAcceptingItMarksSucceededAndNotifies(CapturedOutput output) {
         UUID id = create("10.98"); // fake provider: SUCCEEDED, but only after our polling gave up
 
         await().atMost(Duration.ofSeconds(20)).until(() -> payments.findById(id).orElseThrow().getStatus() == PaymentStatus.EXPIRED);
@@ -60,6 +64,7 @@ class ReconciliationIntegrationTest {
         assertThat(post("/api/admin/reconciliations/" + id + "/accept", null).getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
 
         awaitReconciliation(id, ReconciliationStatus.ACCEPTED);
+        assertThat(output).contains("ops accepted the late success of payment " + id); // audit: who decided
         var payment = payments.findById(id).orElseThrow();
         assertThat(payment.getStatus()).isEqualTo(PaymentStatus.SUCCEEDED);
         assertThat(payment.getFinalizedBy()).isEqualTo("reconcile-" + id);
@@ -93,7 +98,7 @@ class ReconciliationIntegrationTest {
 
     @Test
     void unknownPaymentIsNotFound() {
-        assertThat(http.getForEntity("/api/admin/reconciliations/" + UUID.randomUUID(), String.class).getStatusCode())
+        assertThat(http.withBasicAuth("ops", "ops-change-me").getForEntity("/api/admin/reconciliations/" + UUID.randomUUID(), String.class).getStatusCode())
                 .isEqualTo(HttpStatus.NOT_FOUND);
     }
 
@@ -105,7 +110,7 @@ class ReconciliationIntegrationTest {
 
     @SuppressWarnings("rawtypes")
     private org.springframework.http.ResponseEntity<Map> post(String path, Object body) {
-        return http.postForEntity(path, body, Map.class);
+        return http.withBasicAuth("ops", "ops-change-me").postForEntity(path, body, Map.class);
     }
 
     private UUID create(String amount) {

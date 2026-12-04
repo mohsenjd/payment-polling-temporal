@@ -140,6 +140,20 @@ Things to try:
 - Look at the data: `docker compose exec postgres psql -U payments -c 'select amount, status, psp_reference, failure_reason from payments'`.
 - **Take the merchant down and follow the alert**, see [Dead letters](#dead-letters).
 
+## Access
+
+`/api/admin/**` and `/actuator/**` use HTTP Basic (Spring Security, `SecurityConfig`). Accounts come from `demo.security`:
+
+| Account | Demo password | May use |
+|---|---|---|
+| `ops` | `ops-change-me` | admin API (dead letters, reconciliations) and every actuator endpoint |
+| `prometheus` | `metrics-change-me` | `/actuator/prometheus` only; `ops/prometheus/prometheus.yml` scrapes with it |
+
+`/actuator/health` and `/actuator/info` stay open for load balancers and probes. The merchant payment API and the
+two fakes are open in this demo. No session cookie is issued, so every call carries its credentials; CSRF
+protection is off for that reason. Every admin decision (accept, resolve, replay) is logged to the `audit`
+logger with the user who made it. The app logs a warning at startup while a demo password is in use.
+
 ## Metrics and alerts
 
 `GET /actuator/prometheus` exposes three kinds of metrics, and Prometheus in `docker-compose.yml`
@@ -179,9 +193,9 @@ When a customer email or merchant webhook is still failing at the end of its ret
 final; only the notification is parked.
 
 ```bash
-curl -s 'localhost:8080/api/admin/dead-letters?status=OPEN'          # what needs attention
-curl -s -X POST localhost:8080/api/admin/dead-letters/<id>/replay    # durable re-send, 202
-curl -s -X POST localhost:8080/api/admin/dead-letters/<id>/resolve \
+curl -s -u ops:ops-change-me 'localhost:8080/api/admin/dead-letters?status=OPEN'          # what needs attention
+curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/dead-letters/<id>/replay    # durable re-send, 202
+curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/dead-letters/<id>/resolve \
   -H 'Content-Type: application/json' -d '{"note":"merchant confirmed via support"}'
 ```
 
@@ -205,7 +219,7 @@ curl -s -X POST 'localhost:8080/fake-merchant/outage?down=false'     # merchant 
 # replay it: the merchant gets the event once, the dead letter is REPLAYED, the alert clears
 ```
 
-The admin endpoints are unauthenticated in this demo; put them behind auth in production.
+The admin endpoints need the ops account, see [Access](#access).
 
 ## Reconciliation
 
@@ -227,9 +241,9 @@ a late success blindly could charge them twice. The workflow waits (for days if 
 for one of two decisions:
 
 ```bash
-curl -s 'localhost:8080/api/admin/reconciliations?status=NEEDS_ACTION'
-curl -s -X POST localhost:8080/api/admin/reconciliations/<paymentId>/accept     # keep the sale, 202
-curl -s -X POST localhost:8080/api/admin/reconciliations/<paymentId>/resolve \
+curl -s -u ops:ops-change-me 'localhost:8080/api/admin/reconciliations?status=NEEDS_ACTION'
+curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/reconciliations/<paymentId>/accept     # keep the sale, 202
+curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/reconciliations/<paymentId>/resolve \
   -H 'Content-Type: application/json' -d '{"note":"refunded at provider, ref re_123"}'
 ```
 
@@ -331,7 +345,8 @@ and the Hibernate schema validation are exercised on every build.
 - Size the reconciliation window to how late your provider can settle (often days), and also reconcile against
   the provider's daily settlement report, which catches what status checks can't (e.g. later chargebacks).
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty) and add a Grafana dashboard.
-- Protect `/api/admin/**` and `/actuator/**`.
+- Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) and record who made each decision in the database, not just the log.
+- Authenticate merchants on the payment API (API key or mTLS per merchant) and take `merchantId` from the credential instead of the request body.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start.
 - Raise `unknown-reference-limit` if your provider's reads can lag right after a create (a fresh reference may 404 briefly).
 - For very large change volumes, signal in batches or with `SignalWithStart`, and size `page-size` / `sync-interval` against the provider's rate limit.

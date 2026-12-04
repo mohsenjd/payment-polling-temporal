@@ -75,6 +75,13 @@ demo:
         first-poll-delay: 30s
         initial-interval: 30s
         max-interval: 2m
+  security:                  # HTTP Basic for /api/admin/** and /actuator/** (health and info stay open)
+    ops:                       # admin API and all actuator endpoints
+      username: ops
+      password: "{noop}ops-change-me"          # production: {bcrypt}..., from a secret (DEMO_SECURITY_OPS_PASSWORD)
+    metrics:                   # /actuator/prometheus only; ops/prometheus/prometheus.yml uses it
+      username: prometheus
+      password: "{noop}metrics-change-me"
 
 management:
   endpoints:
