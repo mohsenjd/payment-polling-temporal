@@ -9,7 +9,9 @@ import com.example.paymentpolling.workflow.TrackPaymentInput;
 import com.example.paymentpolling.workflow.TrackingProgress;
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowExecutionAlreadyStarted;
+import io.temporal.api.enums.v1.WorkflowExecutionStatus;
 import io.temporal.client.WorkflowNotFoundException;
+import io.temporal.client.WorkflowStub;
 import io.temporal.client.WorkflowOptions;
 import io.grpc.Context;
 import java.nio.charset.StandardCharsets;
@@ -166,7 +168,7 @@ public class PaymentService {
     }
 
     public Optional<PaymentView> find(UUID id) {
-        return payments.findById(id).map(p -> PaymentView.of(p, queryProgress(id)));
+        return payments.findById(id).map(p -> PaymentView.of(p, progress(p)));
     }
 
     /** What {@link #checkNow} did. {@code status} is the payment's status when it answered (null if unknown). */
@@ -199,9 +201,21 @@ public class PaymentService {
         }
     }
 
-    private TrackingProgress queryProgress(UUID id) {
+    /**
+     * Live progress, queried from the workflow while it is still running: polling, or for a final payment, still
+     * sending notifications. Once the workflow has completed, a query would make a worker replay its whole history
+     * (and hang until timeout if no worker is up) to report something that can no longer change, so a final
+     * payment's progress is only queried after a cheap server-side check that the workflow is still running.
+     */
+    private TrackingProgress progress(Payment p) {
+        PaymentTrackingWorkflow workflow = workflowClient.newWorkflowStub(PaymentTrackingWorkflow.class, workflowId(p.getId()));
+        UUID id = p.getId();
         try {
-            return workflowClient.newWorkflowStub(PaymentTrackingWorkflow.class, workflowId(id)).progress();
+            if (p.getStatus() != PaymentStatus.PENDING
+                    && WorkflowStub.fromTyped(workflow).describe().getStatus() != WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING) {
+                return null;
+            }
+            return workflow.progress();
         } catch (Exception e) {
             // Query can fail if the workflow isn't started yet, was archived, or no worker is up; the DB row is still authoritative.
             log.debug("Could not query workflow for {}: {}", id, e.getMessage());

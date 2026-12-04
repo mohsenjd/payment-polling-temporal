@@ -5,7 +5,11 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
-/** API view of a payment, enriched with live polling progress queried from the workflow. */
+/**
+ * API view of a payment, enriched with live progress queried from the workflow. {@code tracking} is null once the
+ * workflow has completed (final payment, notifications done; its history stays in the Temporal UI), or if it
+ * hasn't started or can't be reached.
+ */
 public record PaymentView(
         UUID id,
         String merchantId,

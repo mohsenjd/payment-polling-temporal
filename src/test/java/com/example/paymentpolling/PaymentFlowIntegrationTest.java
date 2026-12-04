@@ -54,6 +54,27 @@ class PaymentFlowIntegrationTest {
     }
 
     @Test
+    void progressIsQueriedWhileTrackingRunsAndNotOnceTheWorkflowHasCompleted() {
+        UUID pending = create("10.99"); // never settles
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(view(pending).get("tracking")).isNotNull());
+
+        UUID done = create("25.00");
+        awaitStatus(done, PaymentStatus.SUCCEEDED);
+        awaitMerchantEvent(done + ":SUCCEEDED");
+        // Final and its workflow completed: answered from the database alone.
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+            Map<?, ?> body = view(done);
+            assertThat(body.get("status")).isEqualTo("SUCCEEDED");
+            assertThat(body.containsKey("tracking") ? body.get("tracking") : null).isNull();
+        });
+    }
+
+    private Map<?, ?> view(UUID id) {
+        return http.getForObject("/api/payments/" + id, Map.class);
+    }
+
+    @Test
     void declinedPaymentFails() {
         UUID id = create("10.13"); // fake provider always declines .13
 

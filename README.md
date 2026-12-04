@@ -122,7 +122,7 @@ Create payments. The fake provider decides the outcome from the cents:
 curl -s -X POST localhost:8080/api/payments -H 'Content-Type: application/json' \
   -d '{"merchantId":"m_123","amount":25.00,"currency":"EUR","customerEmail":"buyer@example.com"}'
 
-curl -s localhost:8080/api/payments/<id>                 # status + live polling progress (workflow query)
+curl -s localhost:8080/api/payments/<id>                 # status + live progress while the workflow runs
 curl -s -X POST localhost:8080/api/payments/<id>/check-now   # signal: poll right now
 curl -s localhost:8080/fake-merchant/webhook             # webhooks the merchant accepted
 ```
@@ -304,6 +304,7 @@ and the Hibernate schema validation are exercised on every build.
 | Notification still failing after its retry window | Recorded as a dead letter (alerted on), replayable as a durable workflow or resolvable by hand; never silently dropped, and it doesn't fail the payment. |
 | Metric names | Prometheus' Java client strips a trailing `_created` (reserved by OpenMetrics), so a counter named `payments.created` would be published as `payments_total`; hence `payments.accepted` and `dead.letters.recorded`. |
 | Payments pending for days | `Workflow.continueAsNew` every N polls keeps event history small; deadline and backoff carry over. |
+| Reading a payment | `GET /api/payments/{id}` queries the workflow for live progress only while it runs (pending, or final but still notifying). Once it has completed, `tracking` is null and the answer comes from Postgres alone: querying a closed workflow makes a worker replay its whole history, and hangs until timeout if no worker is up. |
 | Changing config | Polling settings are passed in as workflow input, so redeploying with new values doesn't break replay of running workflows. |
 | Bulk feed: missed changes | Each pass re-reads from `watermark − overlap` (30 s) to catch changes the provider commits late or stamps with a skewed clock. The watermark only moves after every page of a pass was read; a failed pass is simply repeated. |
 | Bulk feed: duplicates | Overlap and retries re-deliver changes. Harmless: a payment workflow acts on the first final update, and signalling a completed workflow is ignored. |
