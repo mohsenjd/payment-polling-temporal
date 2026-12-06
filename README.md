@@ -133,6 +133,7 @@ curl -s -X POST localhost:8080/api/payments -H "$KEY" -H 'Content-Type: applicat
 
 curl -s -H "$KEY" localhost:8080/api/payments/<id>         # status + live progress while the workflow runs
 curl -s -H "$KEY" -X POST localhost:8080/api/payments/<id>/check-now   # signal: poll right now
+curl -s -H "$KEY" 'localhost:8080/api/payments?status=PENDING&limit=20'  # your payments, newest first
 curl -s localhost:8080/fake-merchant/webhook             # webhooks the merchant accepted
 ```
 
@@ -353,6 +354,7 @@ and the Hibernate schema validation are exercised on every build.
 | Notification still failing after its retry window | Recorded as a dead letter (alerted on), replayable as a durable workflow or resolvable by hand; never silently dropped, and it doesn't fail the payment. |
 | Metric names | Prometheus' Java client strips a trailing `_created` (reserved by OpenMetrics), so a counter named `payments.created` would be published as `payments_total`; hence `payments.accepted` and `dead.letters.recorded`. |
 | Payments pending for days | `Workflow.continueAsNew` every N polls keeps event history small; deadline and backoff carry over. |
+| Listing payments | `GET /api/payments?status=&limit=&cursor=`: newest first, 1–100 per page (default 20). Keyset paging on `(created_at, id)`: pass `nextCursor` back as `cursor`; it's null on the last page. Unlike page numbers, it doesn't skip or repeat rows while new payments arrive, and every page is one index range scan on `payments_merchant_created_idx`. A merchant lists its own payments; ops must name one (`?merchantId=`). `tracking` is null in lists, so listing never costs a Temporal call per row. |
 | Reading a payment | `GET /api/payments/{id}` queries the workflow for live progress only while it runs (pending, or final but still notifying). Once it has completed, `tracking` is null and the answer comes from Postgres alone: querying a closed workflow makes a worker replay its whole history, and hangs until timeout if no worker is up. |
 | Changing config | Polling settings are passed in as workflow input, so redeploying with new values doesn't break replay of running workflows. |
 | Bulk feed: missed changes | Each pass re-reads from `watermark − overlap` (30 s) to catch changes the provider commits late or stamps with a skewed clock. The watermark only moves after every page of a pass was read; a failed pass is simply repeated. |

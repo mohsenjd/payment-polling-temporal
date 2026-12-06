@@ -114,6 +114,54 @@ class PaymentFlowIntegrationTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void merchantListsItsOwnPaymentsNewestFirstPageByPage() {
+        var lister = TestMerchants.as(http, "m_list");
+        var created = new java.util.ArrayList<String>();
+        for (String amount : java.util.List.of("25.00", "10.13", "25.00", "10.13", "25.00")) { // .13: declined
+            var res = lister.postForEntity("/api/payments",
+                    Map.of("amount", new BigDecimal(amount), "currency", "EUR", "customerEmail", "buyer@example.com"), Map.class);
+            created.add((String) res.getBody().get("id"));
+        }
+        java.util.Collections.reverse(created); // newest first
+
+        // Three pages of 2, 2 and 1, in order, nothing repeated or skipped; the last page has no cursor.
+        var seen = new java.util.ArrayList<String>();
+        String cursor = null;
+        int pages = 0;
+        do {
+            Map<String, Object> page = lister.getForObject("/api/payments?limit=2" + (cursor == null ? "" : "&cursor=" + cursor), Map.class);
+            var items = (java.util.List<Map<String, Object>>) page.get("items");
+            items.forEach(i -> {
+                seen.add((String) i.get("id"));
+                assertThat(i.get("tracking")).isNull(); // no Temporal call per row
+            });
+            cursor = (String) page.get("nextCursor");
+            pages++;
+        } while (cursor != null);
+        assertThat(seen).containsExactlyElementsOf(created);
+        assertThat(pages).isEqualTo(3);
+
+        // Filter by status, once the declined ones have settled.
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(
+                (java.util.List<?>) lister.getForObject("/api/payments?status=FAILED", Map.class).get("items")).hasSize(2));
+
+        // Another merchant doesn't see them; support (ops) does, but must say whose.
+        var others = (java.util.List<Map<String, Object>>) shop().getForObject("/api/payments?limit=100", Map.class).get("items");
+        assertThat(others).extracting(i -> i.get("id")).doesNotContainAnyElementsOf(created);
+        var ops = http.withBasicAuth("ops", "ops-change-me");
+        assertThat((java.util.List<?>) ops.getForObject("/api/payments?merchantId=m_list", Map.class).get("items")).hasSize(5);
+        assertThat(ops.getForEntity("/api/payments", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+
+        // Bad input says what's wrong.
+        assertThat(lister.getForEntity("/api/payments?merchantId=m_it", String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(lister.getForEntity("/api/payments?limit=0", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(lister.getForEntity("/api/payments?limit=101", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(lister.getForEntity("/api/payments?status=PAID", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(lister.getForEntity("/api/payments?cursor=garbage", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
     void declinedPaymentFails() {
         UUID id = create("10.13"); // fake provider always declines .13
 

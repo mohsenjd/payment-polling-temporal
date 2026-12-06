@@ -62,6 +62,24 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     long countByStatus(PaymentStatus status);
 
+    /**
+     * One page of a merchant's payments, newest first, strictly after the cursor position {@code (afterCreatedAt,
+     * afterId)} (both null for the first page). Keyset paging: stable while new payments arrive, and served by
+     * {@code payments_merchant_created_idx}. {@code status} null means any.
+     */
+    @Query(value = """
+            select * from payments p
+             where p.merchant_id = :merchant
+               and (cast(:status as varchar) is null or p.status = cast(:status as varchar))
+               and (cast(:afterCreatedAt as timestamptz) is null
+                    or (p.created_at, p.id) < (cast(:afterCreatedAt as timestamptz), cast(:afterId as uuid)))
+             order by p.created_at desc, p.id desc
+             limit :limit
+            """, nativeQuery = true)
+    List<Payment> pageForMerchant(@Param("merchant") String merchantId, @Param("status") String status,
+                                  @Param("afterCreatedAt") Instant afterCreatedAt, @Param("afterId") UUID afterId,
+                                  @Param("limit") int limit);
+
     Optional<Payment> findByMerchantIdAndIdempotencyKey(String merchantId, String idempotencyKey);
 
     @Query("select min(p.createdAt) from Payment p where p.status = com.example.paymentpolling.payment.PaymentStatus.PENDING")

@@ -56,6 +56,35 @@ public class PaymentController {
         return response.body(PaymentView.of(payment, null));
     }
 
+    /**
+     * A merchant's payments, newest first, {@code limit} (1–100, default 20) per page. Pass {@code nextCursor} back as
+     * {@code cursor} for the next page; it is null on the last one. Merchants list their own; ops (support) must name
+     * the merchant with {@code merchantId}. {@code tracking} is always null here: fetch a payment for live progress.
+     */
+    @GetMapping
+    public PaymentService.PaymentPage list(@RequestParam(required = false) PaymentStatus status,
+                                           @RequestParam(defaultValue = "20") int limit,
+                                           @RequestParam(required = false) String cursor,
+                                           @RequestParam(required = false) String merchantId,
+                                           Authentication caller) {
+        if (limit < 1 || limit > 100) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "limit must be between 1 and 100");
+        }
+        String merchant;
+        if (isOps(caller)) {
+            if (merchantId == null || merchantId.isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Name the merchant: ?merchantId=...");
+            }
+            merchant = merchantId;
+        } else {
+            if (merchantId != null && !merchantId.equals(caller.getName())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "merchantId does not match your API key");
+            }
+            merchant = caller.getName();
+        }
+        return service.list(merchant, status, limit, cursor);
+    }
+
     @GetMapping("/{id}")
     public ResponseEntity<PaymentView> get(@PathVariable UUID id, Authentication caller) {
         return ResponseEntity.of(service.find(id).filter(p -> mayAccess(caller, p.merchantId())));
@@ -63,8 +92,11 @@ public class PaymentController {
 
     /** Ops see every payment; a merchant only its own. Someone else's payment is a 404, so its existence doesn't leak. */
     private boolean mayAccess(Authentication caller, String merchantId) {
-        boolean ops = caller.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_OPS"));
-        return ops || caller.getName().equals(merchantId);
+        return isOps(caller) || caller.getName().equals(merchantId);
+    }
+
+    private static boolean isOps(Authentication caller) {
+        return caller.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_OPS"));
     }
 
     public record CheckNowResponse(PaymentStatus status, String message) {

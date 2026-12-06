@@ -40,6 +40,13 @@ class ApiErrorHandler {
     }
 
     /** Include the reason (e.g. why a 409), which Spring Boot's default error body leaves out. */
+    /** A query parameter of the wrong type, e.g. ?status=PAID or ?limit=ten. */
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    ResponseEntity<ProblemDetail> typeMismatch(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException e) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Invalid value for " + e.getName());
+        return ResponseEntity.badRequest().body(problem);
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<ProblemDetail> status(ResponseStatusException e) {
         return ResponseEntity.status(e.getStatusCode()).body(e.getBody());

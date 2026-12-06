@@ -54,7 +54,7 @@ public class SecurityConfig {
         http.securityMatcher("/api/payments", "/api/payments/**")
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/payments").hasRole(MerchantApiKeyFilter.ROLE)
-                        .requestMatchers(HttpMethod.GET, "/api/payments/*").hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
+                        .requestMatchers(HttpMethod.GET, "/api/payments", "/api/payments/*").hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
                         .requestMatchers(HttpMethod.POST, "/api/payments/*/check-now").hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
                         .anyRequest().denyAll())
                 .addFilterBefore(new MerchantApiKeyFilter(merchants), BasicAuthenticationFilter.class)

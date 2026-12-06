@@ -18,7 +18,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -29,7 +32,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class PaymentService {
@@ -164,6 +169,44 @@ public class PaymentService {
             throw e;
         } catch (Exception e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** A page of payments plus the cursor for the next one (null on the last page). */
+    public record PaymentPage(List<PaymentView> items, String nextCursor) {
+    }
+
+    /**
+     * Newest first. Answered from Postgres only: {@code tracking} is null for every item, since querying each
+     * workflow would cost a Temporal round trip per row (fetch one payment for its live progress).
+     */
+    public PaymentPage list(String merchantId, PaymentStatus status, int limit, String cursor) {
+        PageCursor after = cursor == null ? null : PageCursor.decode(cursor);
+        List<Payment> rows = payments.pageForMerchant(merchantId, status == null ? null : status.name(),
+                after == null ? null : after.createdAt(), after == null ? null : after.id(), limit + 1);
+        boolean more = rows.size() > limit;
+        List<Payment> page = more ? rows.subList(0, limit) : rows;
+        String next = more ? PageCursor.of(page.get(page.size() - 1)).encode() : null;
+        return new PaymentPage(page.stream().map(p -> PaymentView.of(p, null)).toList(), next);
+    }
+
+    /** Opaque to clients: base64url of "<createdAt>|<id>" of the last item on the previous page. */
+    record PageCursor(Instant createdAt, UUID id) {
+        static PageCursor of(Payment p) {
+            return new PageCursor(p.getCreatedAt(), p.getId());
+        }
+
+        String encode() {
+            return Base64.getUrlEncoder().withoutPadding().encodeToString((createdAt + "|" + id).getBytes(StandardCharsets.UTF_8));
+        }
+
+        static PageCursor decode(String cursor) {
+            try {
+                String[] parts = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8).split("\\|", 2);
+                return new PageCursor(Instant.parse(parts[0]), UUID.fromString(parts[1]));
+            } catch (RuntimeException e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid cursor: pass back nextCursor unchanged");
+            }
         }
     }
 
