@@ -72,5 +72,6 @@ class SecurityIntegrationTest {
                 "currency", "EUR", "customerEmail", "buyer@example.com"), Map.class);
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(http.getForEntity("/fake-psp/stats", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(http.getForEntity("/demo.html", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 }

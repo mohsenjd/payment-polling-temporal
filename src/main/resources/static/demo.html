@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payment demo: checkout and what happens behind it</title>
+<style>
+:root{--bg:#f5f6f4;--card:#fff;--ink:#16191d;--muted:#5d646b;--rule:#e1e4e6;--teal:#0b5d63;--tealbg:#e6f1f1;
+  --ok:#1d7a46;--okbg:#e7f4ec;--bad:#a3402c;--badbg:#f8ece9;--warn:#8a5a00;--warnbg:#fbf2df;--code:#f1f3f3}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+header{padding:22px max(3vw,16px) 14px;border-bottom:1px solid var(--rule);background:var(--card)}
+header h1{margin:0 0 4px;font-size:22px;font-weight:650}
+header p{margin:0;color:var(--muted);max-width:110ch}
+main{display:grid;grid-template-columns:minmax(320px,420px) minmax(0,1fr);gap:20px;padding:20px max(3vw,16px);align-items:start}
+@media(max-width:980px){main{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:18px}
+.label{font-size:12px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:10px}
+h2{font-size:17px;margin:0 0 10px}
+button{font:inherit;cursor:pointer;border-radius:7px;border:1px solid var(--rule);background:var(--card);color:var(--ink);padding:8px 12px;min-height:38px}
+button:hover{border-color:var(--teal)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+button.primary{background:var(--teal);border-color:var(--teal);color:#fff;font-weight:600;width:100%;padding:12px;font-size:16px}
+button.primary:hover{filter:brightness(1.1)}
+button:disabled{opacity:.5;cursor:not-allowed}
+input[type=text],input[type=email],input[type=password]{font:inherit;width:100%;padding:8px 10px;border:1px solid var(--rule);border-radius:7px;background:#fff}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+a{color:var(--teal)}
+.muted{color:var(--muted)}.small{font-size:13px}
+
+/* customer side */
+.shop{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.logo{width:36px;height:36px;border-radius:8px;background:var(--teal);color:#fff;display:grid;place-items:center;font-weight:700}
+.order{display:flex;justify-content:space-between;padding:10px 0;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);margin-bottom:14px}
+.total{font-size:20px;font-weight:650;font-variant-numeric:tabular-nums}
+.scenarios{display:grid;gap:6px;margin:6px 0 14px}
+.sc{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:start;padding:8px 10px;border:1px solid var(--rule);border-radius:8px;cursor:pointer}
+.sc:has(input:checked){border-color:var(--teal);background:var(--tealbg)}
+.sc input{margin-top:3px;accent-color:var(--teal)}
+.sc b{font-weight:600}.sc .amt{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}
+.sc .why{display:block;font-size:12.5px;color:var(--muted)}
+.field{margin-bottom:12px}.field span{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
+.screen{text-align:center;padding:18px 6px}
+.screen .big{font-size:20px;font-weight:650;margin:10px 0 6px}
+.spinner{width:42px;height:42px;border-radius:50%;border:4px solid var(--tealbg);border-top-color:var(--teal);margin:6px auto;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spinner{animation:none}.node.lit rect{animation:none}}
+.badge{display:inline-grid;place-items:center;width:46px;height:46px;border-radius:50%;font-size:24px;font-weight:700;margin:4px auto}
+.badge.ok{background:var(--okbg);color:var(--ok)}.badge.bad{background:var(--badbg);color:var(--bad)}.badge.warn{background:var(--warnbg);color:var(--warn)}
+.errors{text-align:left;background:var(--badbg);border-radius:8px;padding:10px 12px;margin:10px 0;font-size:14px}
+.errors li{margin:2px 0}
+.inbox{margin-top:16px;text-align:left}
+.mail{border:1px solid var(--rule);border-radius:8px;padding:10px 12px;margin-top:8px;background:#fcfcfb}
+.mail .subj{font-weight:600}.mail .from{font-size:12px;color:var(--muted)}
+.mail pre{white-space:pre-wrap;font:12.5px/1.45 ui-monospace,Menlo,monospace;margin:6px 0 0;color:var(--muted)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;justify-content:center}
+
+/* behind the scenes */
+.right{display:grid;gap:20px}
+.map svg{width:100%;height:auto;display:block}
+.node rect{fill:#fff;stroke:#c9cfd2;stroke-width:1.5;transition:fill .3s,stroke .3s}
+.node text{font:600 12px Inter,system-ui,sans-serif;fill:var(--ink)}
+.node text.sub{font-weight:400;font-size:10.5px;fill:var(--muted)}
+.node.done rect{stroke:var(--teal);fill:var(--tealbg)}
+.node.lit rect{stroke:var(--teal);stroke-width:3;fill:#cfe6e6;animation:pulse 1s ease-in-out 2}
+.node.alert rect{stroke:var(--bad);fill:var(--badbg)}
+@keyframes pulse{50%{fill:#a9d3d3}}
+.edge{stroke:#c9cfd2;stroke-width:1.5;fill:none;transition:stroke .3s}
+.edge.done{stroke:var(--teal)}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin-top:8px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:5px;border:1.5px solid}
+.status-line{display:flex;gap:18px;flex-wrap:wrap;font-size:13.5px;margin-top:10px;padding-top:10px;border-top:1px solid var(--rule)}
+.status-line b{font-variant-numeric:tabular-nums}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+.actions .hint{flex-basis:100%;font-size:12.5px;color:var(--muted);margin-top:2px}
+.log{max-height:520px;overflow-y:auto;padding-right:4px}
+.ev{display:grid;grid-template-columns:62px 116px minmax(0,1fr);gap:10px;padding:10px 0;border-top:1px solid var(--rule)}
+.ev:first-child{border-top:0}
+.ev .t{font:12px ui-monospace,Menlo,monospace;color:var(--muted);padding-top:2px}
+.tag{font-size:11.5px;font-weight:650;padding:2px 7px;border-radius:999px;background:var(--code);color:var(--muted);justify-self:start;white-space:nowrap}
+.tag.customer{background:#ece9f8;color:#4b3c99}.tag.api{background:var(--tealbg);color:var(--teal)}
+.tag.workflow{background:#e6eef9;color:#1f4f8f}.tag.provider{background:var(--warnbg);color:var(--warn)}
+.tag.notify{background:var(--okbg);color:var(--ok)}.tag.ops{background:var(--badbg);color:var(--bad)}
+.ev .what{font-weight:600}.ev .why{color:var(--muted);font-size:13.5px}
+.ev .tech{font-size:12px;margin-top:3px}
+.ev.new{animation:fadein .5s}
+@keyframes fadein{from{background:var(--tealbg)}to{background:transparent}}
+.empty{color:var(--muted);font-size:14px;padding:6px 0}
+.ops{border-color:var(--bad)}
+.ops .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;font-size:14px;margin:8px 0}
+.kv dt{color:var(--muted)}.kv dd{margin:0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>Payment demo: what the customer sees, and what happens behind it</h1>
+  <p>The left side plays a shop's checkout. Pick a scenario and pay: it calls this app's real API. The right side is read live from the system every second (the payment record, its Temporal workflow, the emails sent and the webhooks the merchant received) and explains each step as it happens.</p>
+</header>
+
+<main>
+  <!-- CUSTOMER -->
+  <section class="panel" aria-labelledby="cust-h">
+    <div class="label" id="cust-h">What the customer sees</div>
+
+    <div id="checkout">
+      <div class="shop"><div class="logo" aria-hidden="true">N</div><div><b>Northwind Coffee</b><div class="small muted">Secure checkout</div></div></div>
+      <div class="order"><div>1 × Single-origin beans, 1 kg</div><div class="total" id="total">€25.00</div></div>
+
+      <div class="field"><span>Email for your receipt</span><input type="email" id="email" value="buyer@example.com" autocomplete="off"></div>
+
+      <div class="small muted">Demo: choose what the bank will do with this payment</div>
+      <div class="scenarios" id="scenarios"></div>
+
+      <button class="primary" id="pay">Pay €25.00</button>
+      <p class="small muted" style="margin:10px 0 0">The shop sends an <code>Idempotency-Key</code> with each checkout attempt, so a retried request can never charge twice.</p>
+    </div>
+
+    <div id="screen" class="screen" hidden></div>
+    <div id="inbox" class="inbox" hidden>
+      <div class="label">Customer's inbox</div>
+      <div id="mails"><div class="empty">No email yet.</div></div>
+    </div>
+  </section>
+
+  <!-- BEHIND THE SCENES -->
+  <div class="right">
+    <section class="panel map" aria-labelledby="map-h">
+      <div class="label" id="map-h">Behind the scenes: the system</div>
+      <svg viewBox="0 0 860 300" role="img" aria-label="System map: the shop calls the payments API, which stores the payment in Postgres and starts a Temporal workflow. The workflow talks to the payment provider and sends the customer email and merchant webhook. Expired payments go to a reconciliation workflow and, if needed, to ops. Boxes light up as each step happens.">
+        <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9aa3a7"/></marker></defs>
+        <g id="edges">
+          <path class="edge" data-e="shop-api" d="M150 60H196" marker-end="url(#ah)"/>
+          <path class="edge" data-e="api-db" d="M270 85V196" marker-end="url(#ah)"/>
+          <path class="edge" data-e="api-wf" d="M345 60H416" marker-end="url(#ah)"/>
+          <path class="edge" data-e="wf-psp" d="M565 60H636" marker-end="url(#ah)"/>
+          <path class="edge" data-e="wf-db" d="M440 85L348 203" marker-end="url(#ah)"/>
+          <path class="edge" data-e="wf-email" d="M500 85V136H636" marker-end="url(#ah)"/>
+          <path class="edge" data-e="wf-hook" d="M530 85V210H636" marker-end="url(#ah)"/>
+          <path class="edge" data-e="wf-rec" d="M470 85V226" marker-end="url(#ah)"/>
+          <path class="edge" data-e="rec-ops" d="M565 250H636" marker-end="url(#ah)"/>
+        </g>
+        <g class="node" data-n="shop"><rect x="10" y="35" width="140" height="50" rx="8"/><text x="80" y="57" text-anchor="middle">Shop checkout</text><text class="sub" x="80" y="73" text-anchor="middle">this page</text></g>
+        <g class="node" data-n="api"><rect x="200" y="35" width="145" height="50" rx="8"/><text x="272" y="57" text-anchor="middle">Payments API</text><text class="sub" x="272" y="73" text-anchor="middle">validates · answers fast</text></g>
+        <g class="node" data-n="db"><rect x="200" y="200" width="145" height="50" rx="8"/><text x="272" y="222" text-anchor="middle">Postgres</text><text class="sub" x="272" y="238" text-anchor="middle">the payment record</text></g>
+        <g class="node" data-n="wf"><rect x="420" y="35" width="145" height="50" rx="8"/><text x="492" y="57" text-anchor="middle">Temporal workflow</text><text class="sub" x="492" y="73" text-anchor="middle">one per payment</text></g>
+        <g class="node" data-n="psp"><rect x="640" y="35" width="205" height="50" rx="8"/><text x="742" y="57" text-anchor="middle">Payment provider</text><text class="sub" x="742" y="73" text-anchor="middle">never calls back: we must ask</text></g>
+        <g class="node" data-n="email"><rect x="640" y="111" width="205" height="50" rx="8"/><text x="742" y="133" text-anchor="middle">Customer email</text><text class="sub" x="742" y="149" text-anchor="middle">Mailpit</text></g>
+        <g class="node" data-n="hook"><rect x="640" y="185" width="205" height="50" rx="8"/><text x="742" y="207" text-anchor="middle">Merchant webhook</text><text class="sub" x="742" y="223" text-anchor="middle">signed, retried until delivered</text></g>
+        <g class="node" data-n="rec"><rect x="420" y="230" width="145" height="50" rx="8"/><text x="492" y="252" text-anchor="middle">Reconciliation</text><text class="sub" x="492" y="268" text-anchor="middle">after expiry only</text></g>
+        <g class="node" data-n="ops"><rect x="640" y="250" width="205" height="44" rx="8"/><text x="742" y="270" text-anchor="middle">Ops decision</text><text class="sub" x="742" y="285" text-anchor="middle">accept or resolve</text></g>
+      </svg>
+      <div class="legend"><span><i style="border-color:#0b5d63;background:#cfe6e6"></i>happening now</span><span><i style="border-color:#0b5d63;background:#e6f1f1"></i>done</span><span><i style="border-color:#a3402c;background:#f8ece9"></i>needs a person</span></div>
+      <div class="status-line" id="statusline"><span class="muted">No payment yet. Pay on the left to start.</span></div>
+    </section>
+
+    <section class="panel" aria-labelledby="act-h">
+      <div class="label" id="act-h">Try this</div>
+      <div class="actions">
+        <button id="retry" disabled>Shop retries the same request</button>
+        <button id="checknow" disabled>Support: check now</button>
+        <a id="wflink" class="small" href="#" target="_blank" rel="noopener" hidden>Open the workflow in Temporal UI ↗</a>
+        <a class="small" href="http://localhost:8025" target="_blank" rel="noopener" id="mailpitlink">Mailpit ↗</a>
+        <div class="hint">Retry: sends the identical request with the same Idempotency-Key, as a shop would after a timeout. Check now: asks the workflow to poll the provider immediately instead of waiting for its next timer.</div>
+      </div>
+    </section>
+
+    <section class="panel ops" id="opsPanel" hidden aria-labelledby="ops-h">
+      <div class="label" id="ops-h" style="color:var(--bad)">Ops console: reconciliation</div>
+      <p class="small muted" style="margin:0">The payment expired, so a reconciliation workflow keeps asking the provider what really happened (10 minutes in this demo). Ops endpoints need a password; the demo account is filled in.</p>
+      <div class="grid"><input type="text" id="opsUser" value="ops" aria-label="Ops username"><input type="password" id="opsPass" value="ops-change-me" aria-label="Ops password"></div>
+      <dl class="kv" id="recInfo"><dt>Status</dt><dd>waiting for the reconciliation to start…</dd></dl>
+      <div class="actions" id="opsActions" hidden>
+        <button id="accept">Accept late success</button>
+        <input type="text" id="note" placeholder="Note, e.g. refunded at provider, ref re_123" style="flex:1;min-width:220px" aria-label="Resolution note">
+        <button id="resolve">Resolve with note</button>
+        <div class="hint">Accept: the provider confirmed the money moved, so mark the payment SUCCEEDED and tell the customer and merchant. Resolve: handled another way, such as a refund.</div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="log-h">
+      <div class="label" id="log-h">Event log, explained</div>
+      <div class="log" id="log"><div class="empty">Events appear here as they happen.</div></div>
+    </section>
+  </div>
+</main>
+
+<script>
+(() => {
+const SCENARIOS = [
+  {id:'normal', title:'Normal payment', amount:'25.00', why:'Bank answers in 5–45 s; 85% succeed. The provider returns errors 20% of the time, so you will see retries.'},
+  {id:'declined', title:'Card declined', amount:'10.13', why:'Bank says no: FAILED with the reason.'},
+  {id:'late', title:'Bank answers late', amount:'10.98', why:'No answer within 3 min, so EXPIRED; the bank then says yes at 4 min. Reconciliation catches it and ops decides.'},
+  {id:'never', title:'Bank never answers', amount:'10.99', why:'EXPIRED after 3 min, then reconciliation keeps checking.'},
+  {id:'lost', title:'Provider loses the payment', amount:'10.97', why:'Provider says "no such payment": we stop asking after 3 tries, within seconds.'},
+  {id:'big', title:'Over the provider\'s limit', amount:'20000.00', why:'Provider refuses it outright: FAILED, nothing to poll.'},
+  {id:'invalid', title:'Invalid order data', amount:'100.50', currency:'JPY', why:'Yen has no cents, and the callback URL points at a cloud metadata address: refused with 400.'},
+];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const MAILPIT = `${location.protocol}//${location.hostname}:8025`;
+const TEMPORAL = `${location.protocol}//${location.hostname}:8233`;
+$('mailpitlink').href = MAILPIT;
+
+$('scenarios').innerHTML = SCENARIOS.map((s, i) => `<label class="sc"><input type="radio" name="sc" value="${s.id}" ${i===0?'checked':''}>
+  <span><b>${esc(s.title)}</b><span class="why">${esc(s.why)}</span></span><span class="amt">${s.currency==='JPY'?'¥':'€'}${esc(s.amount)}</span></label>`).join('');
+const scenario = () => SCENARIOS.find(s => s.id === document.querySelector('input[name=sc]:checked').value);
+const money = s => `${s.currency==='JPY'?'¥':'€'}${s.amount}`;
+document.querySelectorAll('input[name=sc]').forEach(r => r.addEventListener('change', () => {
+  $('total').textContent = money(scenario()); $('pay').textContent = `Pay ${money(scenario())}`;
+}));
+
+// ---------- state ----------
+let st = null, timer = null;
+const fresh = () => ({id:null, key:null, body:null, scenario:null, startedAt:0, status:null, ref:null, phase:null,
+  polls:0, pollErrors:0, lastPsp:null, hooks:new Set(), mails:new Set(), rec:null, recDetail:null, nextPollAt:null, done:false});
+
+// ---------- log + map ----------
+const elapsed = () => st && st.startedAt ? `+${((Date.now()-st.startedAt)/1000).toFixed(1)}s` : '';
+function log(tag, label, what, why, tech) {
+  const box = $('log'); if (box.querySelector('.empty')) box.innerHTML = '';
+  const div = document.createElement('div'); div.className = 'ev new';
+  div.innerHTML = `<div class="t">${elapsed()}</div><span class="tag ${tag}">${esc(label)}</span>
+    <div><div class="what">${esc(what)}</div>${why?`<div class="why">${esc(why)}</div>`:''}${tech?`<div class="tech"><code>${esc(tech)}</code></div>`:''}</div>`;
+  box.appendChild(div); box.scrollTop = box.scrollHeight;
+}
+function light(nodes = [], edges = []) {
+  document.querySelectorAll('.node.lit').forEach(n => { n.classList.remove('lit'); n.classList.add('done'); });
+  nodes.forEach(n => { const el = document.querySelector(`.node[data-n="${n}"]`); el.classList.remove('done'); void el.getBBox(); el.classList.add('lit'); });
+  edges.forEach(e => document.querySelector(`.edge[data-e="${e}"]`).classList.add('done'));
+}
+function alertNode(n, on) { document.querySelector(`.node[data-n="${n}"]`).classList.toggle('alert', on); }
+function resetMap() { document.querySelectorAll('.node,.edge').forEach(n => n.classList.remove('lit','done','alert')); }
+
+// ---------- customer screens ----------
+function screen(html) { $('checkout').hidden = true; $('screen').hidden = false; $('screen').innerHTML = html; }
+const again = `<div class="row"><button onclick="window.__demoReset()">New checkout</button></div>`;
+function processingScreen() {
+  const next = st.nextPollAt ? Math.max(0, Math.round((Date.parse(st.nextPollAt) - Date.now())/1000)) : null;
+  screen(`<div class="spinner" aria-hidden="true"></div><div class="big">Confirming your payment…</div>
+    <p class="muted">${money(st.scenario)} to Northwind Coffee. You can close this page: we'll email you the result.</p>
+    <p class="small muted" aria-live="polite">${st.ref ? `Checked with your bank ${st.polls} time${st.polls===1?'':'s'}${next!==null?`, next check in ${next}s`:''}.` : 'Sending it to your bank…'}</p>`);
+}
+function finalScreen() {
+  const s = st.status, late = st.rec === 'ACCEPTED';
+  if (s === 'SUCCEEDED') screen(`<div class="badge ok">✓</div><div class="big">${late?'Good news: your payment went through':'Payment successful'}</div>
+    <p class="muted">${late?'Your bank confirmed it after all. Your order is on its way.':'Thank you! Your order is confirmed.'}</p>${again}`);
+  else if (s === 'FAILED') screen(`<div class="badge bad">✕</div><div class="big">Payment could not be completed</div>
+    <p class="muted">${esc(friendlyReason(st.reason))} You have not been charged.</p>${again}`);
+  else if (s === 'EXPIRED') screen(`<div class="badge warn">?</div><div class="big">We could not confirm your payment</div>
+    <p class="muted">Your bank hasn't given us a final answer. Please don't pay again yet: we keep checking and will email you as soon as we know.</p>${again}`);
+}
+function friendlyReason(r) {
+  if (!r) return 'Your bank declined it.';
+  if (r.includes('insufficient_funds')) return 'Your bank declined it (insufficient funds).';
+  if (r.includes('amount_too_large')) return 'The amount is above what this payment method allows.';
+  return 'Your bank declined it.';
+}
+
+// ---------- pay ----------
+async function pay() {
+  stop(); st = fresh(); resetMap(); $('log').innerHTML = ''; $('mails').innerHTML = '<div class="empty">No email yet.</div>';
+  st.scenario = scenario(); st.startedAt = Date.now(); st.key = 'checkout-' + crypto.randomUUID();
+  st.body = {merchantId:'m_northwind', amount:Number(st.scenario.amount), currency:st.scenario.currency || 'EUR', customerEmail:$('email').value};
+  if (st.scenario.id === 'invalid') st.body.merchantCallbackUrl = 'http://169.254.169.254/latest/meta-data/';
+  log('customer', 'Customer', `Clicked "Pay ${money(st.scenario)}"`, 'The shop\'s server sends the payment to our API with a fresh Idempotency-Key for this checkout attempt.', `POST /api/payments  Idempotency-Key: ${st.key}`);
+  light(['shop'], []);
+  screen(`<div class="spinner" aria-hidden="true"></div><div class="big">Processing…</div>`);
+  const res = await send();
+  if (!res) return;
+  if (res.status === 400) {
+    const body = await res.json();
+    const errs = body.errors || {};
+    log('api', 'API', '400 Bad Request: nothing was created', 'The API checks every field before anything is stored or sent anywhere, and says exactly what is wrong.',
+        Object.entries(errs).map(([k,v]) => `${k}: ${v}`).join('  |  ') || body.detail);
+    light(['api'], ['shop-api']);
+    screen(`<div class="badge bad">!</div><div class="big">Please check your order</div>
+      <ul class="errors">${Object.entries(errs).map(([k,v]) => `<li><b>${esc(k)}</b>: ${esc(v)}</li>`).join('')}</ul>
+      <p class="small muted">Nothing was charged and no payment was created.</p>${again}`);
+    return;
+  }
+  const p = await res.json();
+  st.id = p.id; st.status = p.status;
+  log('api', 'API', `201 Created in ${res.ms} ms: payment is PENDING`, 'The API answers right away instead of waiting for the bank. It saved the payment in Postgres and started a Temporal workflow that owns this payment from now on.', `id ${p.id} → workflow payment-${p.id}`);
+  light(['api','db','wf'], ['shop-api','api-db','api-wf']);
+  $('retry').disabled = false; $('checknow').disabled = false;
+  $('wflink').hidden = false; $('wflink').href = `${TEMPORAL}/namespaces/default/workflows/payment-${p.id}`;
+  $('inbox').hidden = false;
+  processingScreen();
+  timer = setInterval(tick, 1000); tick();
+}
+async function send() {
+  const t0 = performance.now();
+  try {
+    const res = await fetch('/api/payments', {method:'POST', headers:{'Content-Type':'application/json','Idempotency-Key':st.key}, body:JSON.stringify(st.body)});
+    res.ms = Math.round(performance.now() - t0); return res;
+  } catch (e) { log('api','API','Could not reach the app', 'Is it running on this address?', String(e)); return null; }
+}
+
+// ---------- live polling ----------
+async function tick() {
+  if (!st || !st.id) return;
+  try {
+    const p = await (await fetch(`/api/payments/${st.id}`)).json();
+    onPayment(p);
+    await Promise.all([checkHooks(), checkMail(), (st.status === 'EXPIRED' || st.rec) ? checkRec() : null]);
+    statusLine();
+    if (st.status === 'PENDING') processingScreen();
+    const settled = st.status !== 'PENDING' && st.hooks.size > 0 && st.mails.size > 0;
+    const recClosed = st.status !== 'EXPIRED' || ['CONFIRMED_UNPAID','NOT_AT_PROVIDER','ACCEPTED','RESOLVED'].includes(st.rec);
+    if (settled && recClosed && st.rec !== 'ACCEPTED' || (st.rec === 'ACCEPTED' && st.mails.size >= 2 && st.hooks.size >= 2)) {
+      if (!st.done) { st.done = true; log('workflow','System','Nothing left to do for this payment', 'Every workflow involved has finished. Its full history (every poll, retry, timer and signal) stays in the Temporal UI.'); light([],[]); }
+      stop();
+    }
+  } catch (e) { /* app restarting: try again next tick */ }
+}
+function onPayment(p) {
+  const t = p.tracking;
+  if (p.pspReference && !st.ref) {
+    st.ref = p.pspReference;
+    log('provider','Provider',`Provider accepted the payment: ${p.pspReference}`, 'The workflow created it at the provider using our payment id as the provider\'s idempotency key, so even a crash and retry here can\'t create it twice.', 'POST /payments at the provider');
+    light(['wf','psp'], ['wf-psp']);
+  }
+  if (t) {
+    if (t.polls > st.polls) {
+      log('provider','Provider',`Asked the provider (check #${t.polls}): ${t.lastPspStatus}`,
+        t.polls === 1 ? 'The provider never calls back, so the workflow asks: every 2 s at first, then less and less often. The wait between checks is a durable Temporal timer: it survives an app crash or restart.' : (t.lastPspStatus === 'SUCCEEDED' || t.lastPspStatus === 'DECLINED' ? 'A final answer: the workflow stops polling.' : 'Not final yet; the workflow waits a bit longer before the next check.'),
+        `GET /payments/${st.ref} → ${t.lastPspStatus}`);
+      light(['wf','psp'], ['wf-psp']); st.polls = t.polls;
+    }
+    if (t.pollErrors > st.pollErrors) {
+      const unknown = t.lastPspStatus === 'UNKNOWN_REFERENCE';
+      log('provider','Provider', unknown ? `Provider says it has no such payment (${t.pollErrors} in a row)` : 'Provider unreachable for this check',
+        unknown ? 'Asking again won\'t change that answer: after 3 in a row the workflow stops and hands the payment to reconciliation.' : 'The workflow already retried it quickly in the background; it will simply try again at the next scheduled check.',
+        `GET /payments/${st.ref} → ${unknown ? '404' : 'error'}`);
+      light(['wf','psp'], ['wf-psp']); st.pollErrors = t.pollErrors;
+    }
+    st.nextPollAt = t.nextPollAt; st.lastPsp = t.lastPspStatus;
+  }
+  if (p.status !== st.status) {
+    const wasPending = st.status === 'PENDING';
+    st.status = p.status; st.reason = p.failureReason;
+    // The workflow often finishes between two refreshes; its last poll is then only visible through the outcome.
+    const finalPsp = p.status === 'SUCCEEDED' ? 'SUCCEEDED' : p.status === 'FAILED' && st.ref ? 'DECLINED' : null;
+    if (finalPsp && wasPending && st.lastPsp !== finalPsp) {
+      log('provider','Provider',`Provider gave its final answer: ${finalPsp}`, 'The workflow stops polling.', `GET /payments/${st.ref} → ${finalPsp}`);
+      light(['wf','psp'], ['wf-psp']); st.lastPsp = finalPsp;
+    }
+    const why = {SUCCEEDED:'Saved exactly once: the update only applies while the payment is still pending, so a retry or a second worker can\'t apply it twice.',
+      FAILED:'Saved with the provider\'s reason. Nothing more to poll.',
+      EXPIRED:'EXPIRED means "we stopped waiting", not "no money moved". The customer is told we could not confirm it, and a reconciliation workflow will keep checking with the provider.'}[p.status];
+    log('workflow','Workflow',`Final status saved: ${p.status}${p.failureReason?` (${p.failureReason})`:''}`, why, `UPDATE payments SET status = '${p.status}' WHERE id = … AND status = 'PENDING'`);
+    light(['wf','db'], ['wf-db']);
+    if (p.status !== 'PENDING') { $('checknow').disabled = true; finalScreen(); }
+    if (p.status === 'EXPIRED') { $('opsPanel').hidden = false; }
+    if (p.status === 'SUCCEEDED' && st.rec === 'ACCEPTED') finalScreen();
+  }
+  if (t && t.phase !== st.phase) { phaseEvent(t.phase); st.phase = t.phase; }
+}
+function phaseEvent(phase) {
+  const m = {
+    SUBMITTING:['Workflow is sending the payment to the provider','Retries quietly if the provider is down, until the payment\'s deadline.'],
+    FINALIZING:['Workflow got a final outcome and is saving it',''],
+    NOTIFYING:['Workflow is telling the customer and the merchant','The email and the webhook are sent in parallel and retried separately, so a merchant outage never delays the customer\'s email.'],
+  }[phase];
+  if (m) { log('workflow','Workflow', m[0], m[1], `phase: ${phase}`); light(['wf'], []); }
+}
+async function checkHooks() {
+  const list = await (await fetch('/fake-merchant/webhook')).json();
+  for (const h of list.filter(h => h.paymentId === st.id)) {
+    if (st.hooks.has(h.eventId)) continue;
+    st.hooks.add(h.eventId);
+    log('notify','Merchant',`Merchant's server received ${h.type}`, 'Signed with HMAC so the merchant can verify it came from us. The demo merchant fails 40% of deliveries on purpose; Temporal retried until it got through, and the stable event id lets the merchant drop duplicates.', `POST ${'/fake-merchant/webhook'}  event ${h.eventId}`);
+    light(['hook'], ['wf-hook']);
+  }
+}
+async function checkMail() {
+  let d;
+  try { d = await (await fetch(`${MAILPIT}/api/v1/search?query=${st.id}`)).json(); } catch { return; }
+  const msgs = (d.messages || []).slice().reverse();
+  for (const m of msgs) {
+    if (st.mails.has(m.ID)) continue;
+    st.mails.add(m.ID);
+    let text = m.Snippet || '';
+    try { text = (await (await fetch(`${MAILPIT}/api/v1/message/${m.ID}`)).json()).Text || text; } catch {}
+    if ($('mails').querySelector('.empty')) $('mails').innerHTML = '';
+    $('mails').insertAdjacentHTML('afterbegin', `<div class="mail"><div class="from">Northwind Coffee · to ${esc(st.body.customerEmail)}</div><div class="subj">${esc(m.Subject)}</div><pre>${esc(text.trim())}</pre></div>`);
+    log('notify','Customer email',`Email delivered: "${m.Subject}"`, 'Sent by its own activity with its own retries. You can open it in Mailpit too.', `SMTP → Mailpit, to ${st.body.customerEmail}`);
+    light(['email'], ['wf-email']);
+  }
+}
+
+// ---------- reconciliation (ops) ----------
+const auth = () => ({Authorization: 'Basic ' + btoa(`${$('opsUser').value}:${$('opsPass').value}`)});
+async function checkRec() {
+  const res = await fetch(`/api/admin/reconciliations/${st.id}`, {headers: auth()});
+  if (res.status === 401 || res.status === 403) { $('recInfo').innerHTML = '<dt>Status</dt><dd style="color:var(--bad)">Wrong ops username or password</dd>'; return; }
+  if (res.status === 404) return;
+  const r = await res.json();
+  if (r.status !== st.rec) {
+    const prev = st.rec; st.rec = r.status;
+    const text = {
+      CHECKING:['Reconciliation started: still asking the provider', 'A separate workflow (reconcile-…) keeps checking for 10 minutes in this demo, about a week in production. It never changes the payment by itself.', ['rec'], ['wf-rec']],
+      NEEDS_ACTION:[`Needs a person: provider says ${r.providerStatus}`, r.detail + ' An alert (PaymentNeedsReconciliation) fires in Prometheus. The workflow now waits for a decision: for days if need be, at no cost.', ['rec','ops'], ['rec-ops']],
+      CONFIRMED_UNPAID:['Closed by itself: the provider confirms no money moved', r.detail, ['rec'], []],
+      NOT_AT_PROVIDER:['Closed by itself: the provider never had this payment', r.detail, ['rec'], []],
+      ACCEPTED:['Ops accepted the late success', 'The payment is now SUCCEEDED, and the customer and merchant are told: a second email and a payment.succeeded webhook.', ['ops','db'], ['wf-db']],
+      RESOLVED:['Ops resolved it with a note', r.resolutionNote || '', ['ops'], []],
+    }[r.status];
+    if (text) { log(r.status === 'NEEDS_ACTION' || prev === 'NEEDS_ACTION' ? 'ops' : 'workflow', r.status === 'NEEDS_ACTION' || prev === 'NEEDS_ACTION' ? 'Ops' : 'Reconciliation', text[0], text[1], `reconciliation ${r.status}${r.providerStatus?` · provider ${r.providerStatus}`:''}`); light(text[2], text[3]); }
+    alertNode('ops', r.status === 'NEEDS_ACTION');
+    if (r.status === 'ACCEPTED' && st.status === 'SUCCEEDED') finalScreen();
+    if (r.status === 'ACCEPTED') { $('wflink').href = `${TEMPORAL}/namespaces/default/workflows/reconcile-${st.id}`; }
+  }
+  $('recInfo').innerHTML = `<dt>Status</dt><dd><b>${esc(r.status)}</b></dd><dt>Provider says</dt><dd>${esc(r.providerStatus || 'asking…')}</dd>${r.detail?`<dt>Detail</dt><dd>${esc(r.detail)}</dd>`:''}<dt>Workflow</dt><dd><a href="${TEMPORAL}/namespaces/default/workflows/reconcile-${st.id}" target="_blank" rel="noopener">reconcile-${esc(st.id.slice(0,8))}… ↗</a></dd>`;
+  $('opsActions').hidden = r.status !== 'NEEDS_ACTION';
+  $('accept').hidden = r.providerStatus !== 'SUCCEEDED';
+}
+async function opsCall(path, body) {
+  const res = await fetch(`/api/admin/reconciliations/${st.id}/${path}`, {method:'POST', headers:{...auth(), 'Content-Type':'application/json'}, body: body ? JSON.stringify(body) : null});
+  if (res.status === 202) {
+    log('ops','Ops', path === 'accept' ? 'Ops clicked "Accept late success"' : 'Ops resolved it with a note', 'The API sends a signal to the waiting reconciliation workflow, which makes the change durably. Logged with who did it.', `POST /api/admin/reconciliations/${st.id.slice(0,8)}…/${path} → 202 (user ${$('opsUser').value})`);
+    light(['ops','rec'], []); $('opsActions').hidden = true;
+    if (!timer) timer = setInterval(tick, 1000);
+  } else {
+    const b = await res.json().catch(() => ({}));
+    log('ops','Ops', `Refused: ${res.status}`, b.detail || '', `POST …/${path}`);
+  }
+}
+$('accept').onclick = () => opsCall('accept');
+$('resolve').onclick = () => { const n = $('note').value.trim(); if (!n) { $('note').focus(); return; } opsCall('resolve', {note: n}); };
+
+// ---------- actions ----------
+$('retry').onclick = async () => {
+  log('customer','Shop',"Shop retries the same request (e.g. its first call timed out)", '', `POST /api/payments  Idempotency-Key: ${st.key}`);
+  light(['shop'], []);
+  const res = await send(); if (!res) return;
+  const p = await res.json();
+  const replay = res.headers.get('Idempotent-Replayed') === 'true';
+  log('api','API', replay && p.id === st.id ? `${res.status}: same payment returned, no second charge` : `${res.status}: unexpected`,
+    'Same key and same request: the API returns the original payment (header Idempotent-Replayed: true) instead of creating a new one.', `Idempotent-Replayed: ${replay} · id ${p.id.slice(0,8)}…`);
+  light(['api','db'], []);
+};
+$('checknow').onclick = async () => {
+  const res = await fetch(`/api/payments/${st.id}/check-now`, {method:'POST'});
+  const b = await res.json().catch(() => ({}));
+  log('api','Support', res.status === 202 ? 'Asked the workflow to check right now (202)' : `check-now answered ${res.status}`,
+    res.status === 202 ? 'A signal wakes the workflow early from its timer; it polls the provider immediately.' : (b.message || ''), `POST /api/payments/…/check-now`);
+  light(['api','wf'], ['api-wf']);
+};
+$('pay').onclick = pay;
+
+// demo.html?payment=<id>: follow a payment created elsewhere (curl, an earlier run of this page)
+async function follow(id) {
+  const res = await fetch(`/api/payments/${id}`);
+  if (!res.ok) { log('api','API',`No payment ${id}`, 'Check the id in the address bar.', `GET /api/payments/${id} → ${res.status}`); return; }
+  const p = await res.json();
+  st = fresh(); st.id = p.id; st.startedAt = Date.parse(p.createdAt); st.status = 'PENDING';
+  st.scenario = {amount: Number(p.amount).toFixed(p.currency === 'JPY' ? 0 : 2), currency: p.currency};
+  st.body = {customerEmail: 'the customer'};
+  log('customer','Demo', `Following payment ${p.id}`, `Created ${new Date(p.createdAt).toLocaleTimeString()}: ${money(st.scenario)} for merchant ${p.merchantId}. Times on the left are counted from then.`, `GET /api/payments/${p.id}`);
+  $('retry').disabled = true; $('checknow').disabled = false;
+  $('wflink').hidden = false; $('wflink').href = `${TEMPORAL}/namespaces/default/workflows/payment-${p.id}`;
+  $('inbox').hidden = false; processingScreen();
+  timer = setInterval(tick, 1000); tick();
+}
+const followId = new URLSearchParams(location.search).get('payment');
+if (followId) follow(followId);
+
+function statusLine() {
+  $('statusline').innerHTML = `<span>Payment <code>${esc(st.id.slice(0,8))}…</code></span><span>Status <b>${esc(st.status)}</b></span>
+    <span>Provider ref <b>${esc(st.ref || '…')}</b></span><span>Checks <b>${st.polls}</b></span><span>Emails <b>${st.mails.size}</b></span><span>Webhooks <b>${st.hooks.size}</b></span>${st.rec?`<span>Reconciliation <b>${esc(st.rec)}</b></span>`:''}`;
+}
+function stop() { clearInterval(timer); timer = null; }
+window.__demoReset = () => {
+  stop(); st = null; resetMap();
+  $('checkout').hidden = false; $('screen').hidden = true; $('inbox').hidden = true; $('opsPanel').hidden = true; $('opsActions').hidden = true;
+  $('recInfo').innerHTML = '<dt>Status</dt><dd>waiting for the reconciliation to start…</dd>';
+  $('retry').disabled = true; $('checknow').disabled = true; $('wflink').hidden = true;
+  $('statusline').innerHTML = '<span class="muted">No payment yet. Pay on the left to start.</span>';
+};
+})();
+</script>
+</body>
+</html>

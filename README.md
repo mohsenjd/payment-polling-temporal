@@ -109,6 +109,12 @@ Running without Docker Compose (e.g. `java -jar`)? Point it at Postgres and Temp
 The app needs Temporal reachable at **startup** (the Temporal starter fails fast, so in Kubernetes
 the pod restarts until it is). After startup, a Temporal outage does not block the API; see below.
 
+**Demo page:** open http://localhost:8080/demo.html. It plays a shop's checkout on the left (pick a scenario,
+pay) and explains, live, what happens in the system on the right: the API's answer, the workflow's provider
+checks, the final status, the customer's email (read from Mailpit) and the merchant's webhook, and, for
+expired payments, reconciliation with an ops console to accept or resolve. `demo.html?payment=<id>` follows a
+payment created elsewhere, e.g. with curl.
+
 Create payments. The fake provider decides the outcome from the cents:
 
 | Amount ends in | Outcome |
