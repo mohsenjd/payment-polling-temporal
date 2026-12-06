@@ -39,6 +39,11 @@ import org.springframework.http.HttpStatus;
 class PaymentFlowIntegrationTest {
 
     @Autowired TestRestTemplate http;
+
+    /** The payment API as merchant m_it (its API key). */
+    private TestRestTemplate shop() {
+        return TestMerchants.as(http, "m_it");
+    }
     @Autowired PaymentRepository payments;
     @Autowired FakeMerchantController merchant;
     @Autowired WebhookSecrets secrets;
@@ -75,7 +80,7 @@ class PaymentFlowIntegrationTest {
     }
 
     private Map<?, ?> view(UUID id) {
-        return http.getForObject("/api/payments/" + id, Map.class);
+        return shop().getForObject("/api/payments/" + id, Map.class);
     }
 
     @Test
@@ -161,7 +166,7 @@ class PaymentFlowIntegrationTest {
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(payments.findById(id).orElseThrow().getPspReference()).isNotNull());
-        var res = http.postForEntity("/api/payments/" + id + "/check-now", null, Map.class);
+        var res = shop().postForEntity("/api/payments/" + id + "/check-now", null, Map.class);
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
         assertThat(res.getBody()).containsEntry("status", "PENDING");
     }
@@ -172,20 +177,20 @@ class PaymentFlowIntegrationTest {
         awaitStatus(id, PaymentStatus.SUCCEEDED);
         awaitMerchantEvent(id + ":SUCCEEDED"); // workflow has completed
 
-        var res = http.postForEntity("/api/payments/" + id + "/check-now", null, Map.class);
+        var res = shop().postForEntity("/api/payments/" + id + "/check-now", null, Map.class);
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(res.getBody()).containsEntry("status", "SUCCEEDED");
     }
 
     @Test
     void checkNowOnUnknownPaymentIsNotFound() {
-        var res = http.postForEntity("/api/payments/" + UUID.randomUUID() + "/check-now", null, String.class);
+        var res = shop().postForEntity("/api/payments/" + UUID.randomUUID() + "/check-now", null, String.class);
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test
     void invalidRequestIsRejected() {
-        var res = http.postForEntity("/api/payments", Map.of("merchantId", "m", "amount", 0, "currency", "EURO",
+        var res = shop().postForEntity("/api/payments", Map.of("merchantId", "m", "amount", 0, "currency", "EURO",
                 "customerEmail", "not-an-email"), String.class);
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
@@ -242,8 +247,11 @@ class PaymentFlowIntegrationTest {
         String key = UUID.randomUUID().toString();
         var a = postWithKey(request("25.00", "EUR", null), key);
         var other = request("25.00", "EUR", null);
-        other.put("merchantId", "m_other");
-        var b = postWithKey(other, key);
+        other.remove("merchantId"); // the merchant is whoever owns the API key
+        var headers = new org.springframework.http.HttpHeaders();
+        headers.set("Idempotency-Key", key);
+        var b = TestMerchants.as(http, "m_other").postForEntity("/api/payments",
+                new org.springframework.http.HttpEntity<>(other, headers), Map.class);
 
         assertThat(b.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(b.getBody().get("id")).isNotEqualTo(a.getBody().get("id"));
@@ -288,7 +296,7 @@ class PaymentFlowIntegrationTest {
     private org.springframework.http.ResponseEntity<Map> postWithKey(Map<String, Object> body, String key) {
         var headers = new org.springframework.http.HttpHeaders();
         headers.set("Idempotency-Key", key);
-        return http.postForEntity("/api/payments", new org.springframework.http.HttpEntity<>(body, headers), Map.class);
+        return shop().postForEntity("/api/payments", new org.springframework.http.HttpEntity<>(body, headers), Map.class);
     }
 
     private long paymentsWithKey(String key) {
@@ -306,7 +314,7 @@ class PaymentFlowIntegrationTest {
 
     @SuppressWarnings({"rawtypes"})
     private org.springframework.http.ResponseEntity<Map> post(Map<String, Object> body) {
-        return http.postForEntity("/api/payments", body, Map.class);
+        return shop().postForEntity("/api/payments", body, Map.class);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -316,7 +324,7 @@ class PaymentFlowIntegrationTest {
     }
 
     private UUID create(String amount) {
-        var res = http.postForEntity("/api/payments", Map.of(
+        var res = shop().postForEntity("/api/payments", Map.of(
                 "merchantId", "m_it",
                 "amount", new BigDecimal(amount),
                 "currency", "EUR",

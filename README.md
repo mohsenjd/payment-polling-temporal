@@ -127,11 +127,12 @@ Create payments. The fake provider decides the outcome from the cents:
 | anything else | 85% SUCCEEDED, 15% DECLINED, after 5–45 s |
 
 ```bash
-curl -s -X POST localhost:8080/api/payments -H 'Content-Type: application/json' \
-  -d '{"merchantId":"m_123","amount":25.00,"currency":"EUR","customerEmail":"buyer@example.com"}'
+KEY='Authorization: Bearer demo-key-m_123'               # demo merchant m_123's API key, see Access
+curl -s -X POST localhost:8080/api/payments -H "$KEY" -H 'Content-Type: application/json' \
+  -d '{"amount":25.00,"currency":"EUR","customerEmail":"buyer@example.com"}'
 
-curl -s localhost:8080/api/payments/<id>                 # status + live progress while the workflow runs
-curl -s -X POST localhost:8080/api/payments/<id>/check-now   # signal: poll right now
+curl -s -H "$KEY" localhost:8080/api/payments/<id>         # status + live progress while the workflow runs
+curl -s -H "$KEY" -X POST localhost:8080/api/payments/<id>/check-now   # signal: poll right now
 curl -s localhost:8080/fake-merchant/webhook             # webhooks the merchant accepted
 ```
 
@@ -148,15 +149,30 @@ Things to try:
 
 ## Access
 
-`/api/admin/**` and `/actuator/**` use HTTP Basic (Spring Security, `SecurityConfig`). Accounts come from `demo.security`:
+**Merchants** call the payment API (`/api/payments/**`) with `Authorization: Bearer <api key>`. The merchant is the
+key's owner: `merchantId` in the request body is optional, and must match the key if sent (`403` otherwise). A
+merchant sees only its own payments; anyone else's is a `404`, so it can't even tell which ids exist. Keys live in the
+`merchants` table as SHA-256 hashes only (migration V7). Demo merchants, with publicly known keys:
+
+| Merchant | API key |
+|---|---|
+| `m_123` | `demo-key-m_123` |
+| `m_demo` | `demo-key-m_demo` |
+| `m_northwind` (the demo page's shop) | `demo-key-m_northwind` |
+
+To add a merchant: generate a long random key, give it to the merchant once, and store only its hash:
+`insert into merchants (id, name, api_key_hash) values ('m_x', 'X', '<printf %s KEY | shasum -a 256>')`.
+
+**Ops** use HTTP Basic on `/api/admin/**` and `/actuator/**`, and may also read any payment and call check-now
+(support), but not create payments. Accounts come from `demo.security`:
 
 | Account | Demo password | May use |
 |---|---|---|
 | `ops` | `ops-change-me` | admin API (dead letters, reconciliations) and every actuator endpoint |
 | `prometheus` | `metrics-change-me` | `/actuator/prometheus` only; `ops/prometheus/prometheus.yml` scrapes with it |
 
-`/actuator/health` and `/actuator/info` stay open for load balancers and probes. The merchant payment API and the
-two fakes are open in this demo. No session cookie is issued, so every call carries its credentials; CSRF
+`/actuator/health` and `/actuator/info` stay open for load balancers and probes, and so do the two fakes and the
+demo page. No session cookie is issued, so every call carries its credentials; CSRF
 protection is off for that reason. Every admin decision (accept, resolve, replay) is logged to the `audit`
 logger with the user who made it. The app logs a warning at startup while a demo password is in use.
 
@@ -353,7 +369,7 @@ and the Hibernate schema validation are exercised on every build.
   the provider's daily settlement report, which catches what status checks can't (e.g. later chargebacks).
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty) and add a Grafana dashboard.
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) and record who made each decision in the database, not just the log.
-- Authenticate merchants on the payment API (API key or mTLS per merchant) and take `merchantId` from the credential instead of the request body.
+- Give merchants a way to create and rotate their own API keys (today: an `insert` by hand; a key can't be rotated without downtime because each merchant has exactly one). Rate-limit the API per merchant.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start.
 - Raise `unknown-reference-limit` if your provider's reads can lag right after a create (a fresh reference may 404 briefly).
 - For very large change volumes, signal in batches or with `SignalWithStart`, and size `page-size` / `sync-interval` against the provider's rate limit.

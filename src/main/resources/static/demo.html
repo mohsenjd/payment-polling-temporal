@@ -114,7 +114,7 @@ a{color:var(--teal)}
       <div class="scenarios" id="scenarios"></div>
 
       <button class="primary" id="pay">Pay €25.00</button>
-      <p class="small muted" style="margin:10px 0 0">The shop sends an <code>Idempotency-Key</code> with each checkout attempt, so a retried request can never charge twice.</p>
+      <p class="small muted" style="margin:10px 0 0">The shop authenticates with its own API key, so it can only create and see its own payments, and sends an <code>Idempotency-Key</code> with each checkout attempt, so a retried request can never charge twice.</p>
     </div>
 
     <div id="screen" class="screen" hidden></div>
@@ -199,6 +199,7 @@ const SCENARIOS = [
 ];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const SHOP_KEY = 'demo-key-m_northwind'; // the demo shop's API key (seeded by migration V7)
 const MAILPIT = `${location.protocol}//${location.hostname}:8025`;
 const TEMPORAL = `${location.protocol}//${location.hostname}:8233`;
 $('mailpitlink').href = MAILPIT;
@@ -262,9 +263,9 @@ function friendlyReason(r) {
 async function pay() {
   stop(); st = fresh(); resetMap(); $('log').innerHTML = ''; $('mails').innerHTML = '<div class="empty">No email yet.</div>';
   st.scenario = scenario(); st.startedAt = Date.now(); st.key = 'checkout-' + crypto.randomUUID();
-  st.body = {merchantId:'m_northwind', amount:Number(st.scenario.amount), currency:st.scenario.currency || 'EUR', customerEmail:$('email').value};
+  st.body = {amount:Number(st.scenario.amount), currency:st.scenario.currency || 'EUR', customerEmail:$('email').value};
   if (st.scenario.id === 'invalid') st.body.merchantCallbackUrl = 'http://169.254.169.254/latest/meta-data/';
-  log('customer', 'Customer', `Clicked "Pay ${money(st.scenario)}"`, 'The shop\'s server sends the payment to our API with a fresh Idempotency-Key for this checkout attempt.', `POST /api/payments  Idempotency-Key: ${st.key}`);
+  log('customer', 'Customer', `Clicked "Pay ${money(st.scenario)}"`, 'The shop\'s server sends the payment to our API with its own API key (which tells us which merchant it is) and a fresh Idempotency-Key for this checkout attempt.', `POST /api/payments  Authorization: Bearer ${SHOP_KEY}  Idempotency-Key: ${st.key}`);
   light(['shop'], []);
   screen(`<div class="spinner" aria-hidden="true"></div><div class="big">Processing…</div>`);
   const res = await send();
@@ -293,7 +294,7 @@ async function pay() {
 async function send() {
   const t0 = performance.now();
   try {
-    const res = await fetch('/api/payments', {method:'POST', headers:{'Content-Type':'application/json','Idempotency-Key':st.key}, body:JSON.stringify(st.body)});
+    const res = await fetch('/api/payments', {method:'POST', headers:{'Content-Type':'application/json','Idempotency-Key':st.key, Authorization:'Bearer ' + SHOP_KEY}, body:JSON.stringify(st.body)});
     res.ms = Math.round(performance.now() - t0); return res;
   } catch (e) { log('api','API','Could not reach the app', 'Is it running on this address?', String(e)); return null; }
 }
@@ -302,7 +303,7 @@ async function send() {
 async function tick() {
   if (!st || !st.id) return;
   try {
-    const p = await (await fetch(`/api/payments/${st.id}`)).json();
+    const p = await (await fetch(`/api/payments/${st.id}`, {headers: readAuth()})).json();
     onPayment(p);
     await Promise.all([checkHooks(), checkMail(), (st.status === 'EXPIRED' || st.rec) ? checkRec() : null]);
     statusLine();
@@ -393,6 +394,8 @@ async function checkMail() {
 
 // ---------- reconciliation (ops) ----------
 const auth = () => ({Authorization: 'Basic ' + btoa(`${$('opsUser').value}:${$('opsPass').value}`)});
+// The shop reads its own payments with its API key; following someone else's payment is a support (ops) view.
+const readAuth = () => st.follow ? auth() : {Authorization: 'Bearer ' + SHOP_KEY};
 async function checkRec() {
   const res = await fetch(`/api/admin/reconciliations/${st.id}`, {headers: auth()});
   if (res.status === 401 || res.status === 403) { $('recInfo').innerHTML = '<dt>Status</dt><dd style="color:var(--bad)">Wrong ops username or password</dd>'; return; }
@@ -443,20 +446,20 @@ $('retry').onclick = async () => {
   light(['api','db'], []);
 };
 $('checknow').onclick = async () => {
-  const res = await fetch(`/api/payments/${st.id}/check-now`, {method:'POST'});
+  const res = await fetch(`/api/payments/${st.id}/check-now`, {method:'POST', headers: auth()}); // support, as ops
   const b = await res.json().catch(() => ({}));
   log('api','Support', res.status === 202 ? 'Asked the workflow to check right now (202)' : `check-now answered ${res.status}`,
-    res.status === 202 ? 'A signal wakes the workflow early from its timer; it polls the provider immediately.' : (b.message || ''), `POST /api/payments/…/check-now`);
+    res.status === 202 ? 'A signal wakes the workflow early from its timer; it polls the provider immediately.' : (b.message || ''), `POST /api/payments/…/check-now  (as ops)`);
   light(['api','wf'], ['api-wf']);
 };
 $('pay').onclick = pay;
 
 // demo.html?payment=<id>: follow a payment created elsewhere (curl, an earlier run of this page)
 async function follow(id) {
-  const res = await fetch(`/api/payments/${id}`);
+  const res = await fetch(`/api/payments/${id}`, {headers: auth()}); // support view: ops may read any merchant's payment
   if (!res.ok) { log('api','API',`No payment ${id}`, 'Check the id in the address bar.', `GET /api/payments/${id} → ${res.status}`); return; }
   const p = await res.json();
-  st = fresh(); st.id = p.id; st.startedAt = Date.parse(p.createdAt); st.status = 'PENDING';
+  st = fresh(); st.follow = true; st.id = p.id; st.startedAt = Date.parse(p.createdAt); st.status = 'PENDING';
   st.scenario = {amount: Number(p.amount).toFixed(p.currency === 'JPY' ? 0 : 2), currency: p.currency};
   st.body = {customerEmail: 'the customer'};
   log('customer','Demo', `Following payment ${p.id}`, `Created ${new Date(p.createdAt).toLocaleTimeString()}: ${money(st.scenario)} for merchant ${p.merchantId}. Times on the left are counted from then.`, `GET /api/payments/${p.id}`);

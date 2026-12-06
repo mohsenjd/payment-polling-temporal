@@ -48,6 +48,11 @@ import org.springframework.http.HttpStatus;
 class ReconciliationIntegrationTest {
 
     @Autowired TestRestTemplate http;
+
+    /** The payment API as merchant m_rec (its API key). */
+    private TestRestTemplate shop() {
+        return TestMerchants.as(http, "m_rec");
+    }
     @Autowired PaymentRepository payments;
     @Autowired ReconciliationRepository reconciliations;
     @Autowired FakeMerchantController merchant;
@@ -114,7 +119,7 @@ class ReconciliationIntegrationTest {
     }
 
     private UUID create(String amount) {
-        var res = http.postForEntity("/api/payments", Map.of("merchantId", "m_rec", "amount", new BigDecimal(amount),
+        var res = shop().postForEntity("/api/payments", Map.of("merchantId", "m_rec", "amount", new BigDecimal(amount),
                 "currency", "EUR", "customerEmail", "buyer@example.com"), Map.class);
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         return UUID.fromString((String) res.getBody().get("id"));

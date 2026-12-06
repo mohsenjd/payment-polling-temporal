@@ -63,15 +63,58 @@ class SecurityIntegrationTest {
     }
 
     @Test
-    void probesAndMerchantApiStayOpen() {
+    void probesFakesAndDemoPageStayOpen() {
         assertThat(http.getForEntity("/actuator/health", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(http.getForEntity("/actuator/info", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
-
-        // No credentials and no CSRF token: merchants' server-to-server calls must still work.
-        var created = http.postForEntity("/api/payments", Map.of("merchantId", "m_sec", "amount", new BigDecimal("5.00"),
-                "currency", "EUR", "customerEmail", "buyer@example.com"), Map.class);
-        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(http.getForEntity("/fake-psp/stats", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(http.getForEntity("/demo.html", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    // --- merchant API: API key per merchant ---
+
+    private static final Map<String, Object> ORDER = Map.of("amount", new BigDecimal("5.00"), "currency", "EUR",
+            "customerEmail", "buyer@example.com");
+
+    @Test
+    void paymentApiNeedsAMerchantApiKey() {
+        ResponseEntity<String> anonymous = http.postForEntity("/api/payments", ORDER, String.class);
+        assertThat(anonymous.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(anonymous.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE)).startsWith("Bearer");
+        assertThat(anonymous.getBody()).contains("Authorization: Bearer");
+
+        var forged = new TestRestTemplate(new org.springframework.boot.web.client.RestTemplateBuilder()
+                .rootUri(http.getRootUri()).defaultHeader("Authorization", "Bearer not-a-real-key"));
+        assertThat(forged.postForEntity("/api/payments", ORDER, String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(http.getForEntity("/api/payments/" + java.util.UUID.randomUUID(), String.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    void merchantComesFromTheKeyNotTheBody() {
+        var created = TestMerchants.as(http, "m_sec").postForEntity("/api/payments", ORDER, Map.class);
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(created.getBody().get("merchantId")).isEqualTo("m_sec");
+
+        var claimingOther = new java.util.HashMap<>(ORDER);
+        claimingOther.put("merchantId", "m_other");
+        var forgedBody = TestMerchants.as(http, "m_sec").postForEntity("/api/payments", claimingOther, Map.class);
+        assertThat(forgedBody.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(forgedBody.getBody().get("detail")).isEqualTo("merchantId does not match your API key");
+    }
+
+    @Test
+    void merchantSeesOnlyItsOwnPaymentsAndOpsSeesAll() {
+        var created = TestMerchants.as(http, "m_sec").postForEntity("/api/payments", ORDER, Map.class);
+        String path = "/api/payments/" + created.getBody().get("id");
+
+        assertThat(TestMerchants.as(http, "m_sec").getForEntity(path, String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        // Another merchant: 404, as if it didn't exist (no leaking which ids are real).
+        assertThat(TestMerchants.as(http, "m_other").getForEntity(path, String.class).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(TestMerchants.as(http, "m_other").postForEntity(path + "/check-now", null, String.class).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        // Support (ops) may read any payment and ask for a check, but can't create payments: it isn't a merchant.
+        assertThat(ops().getForEntity(path, String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(ops().postForEntity("/api/payments", ORDER, String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(metrics().getForEntity(path, String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
 }

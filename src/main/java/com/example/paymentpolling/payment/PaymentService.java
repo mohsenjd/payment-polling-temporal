@@ -167,6 +167,10 @@ public class PaymentService {
         }
     }
 
+    public Optional<String> merchantOf(UUID id) {
+        return payments.findById(id).map(Payment::getMerchantId);
+    }
+
     public Optional<PaymentView> find(UUID id) {
         return payments.findById(id).map(p -> PaymentView.of(p, progress(p)));
     }

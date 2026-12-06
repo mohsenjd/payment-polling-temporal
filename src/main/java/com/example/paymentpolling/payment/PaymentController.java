@@ -6,7 +6,9 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/payments")
@@ -36,11 +38,16 @@ public class PaymentController {
      */
     @PostMapping
     public ResponseEntity<PaymentView> create(@Valid @RequestBody CreatePaymentRequest request,
-                                              @RequestHeader(value = IDEMPOTENCY_KEY, required = false) String idempotencyKey) {
+                                              @RequestHeader(value = IDEMPOTENCY_KEY, required = false) String idempotencyKey,
+                                              Authentication caller) {
         if (idempotencyKey != null && !KEY_FORMAT.matcher(idempotencyKey).matches()) {
             throw new InvalidIdempotencyKeyException();
         }
-        var result = service.create(request, idempotencyKey);
+        String merchantId = caller.getName(); // only merchants reach this (SecurityConfig)
+        if (request.merchantId() != null && !request.merchantId().isBlank() && !request.merchantId().equals(merchantId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "merchantId does not match your API key");
+        }
+        var result = service.create(request.forMerchant(merchantId), idempotencyKey);
         Payment payment = result.payment();
         var response = ResponseEntity.created(URI.create("/api/payments/" + payment.getId()));
         if (result.replayed()) {
@@ -50,8 +57,14 @@ public class PaymentController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<PaymentView> get(@PathVariable UUID id) {
-        return ResponseEntity.of(service.find(id));
+    public ResponseEntity<PaymentView> get(@PathVariable UUID id, Authentication caller) {
+        return ResponseEntity.of(service.find(id).filter(p -> mayAccess(caller, p.merchantId())));
+    }
+
+    /** Ops see every payment; a merchant only its own. Someone else's payment is a 404, so its existence doesn't leak. */
+    private boolean mayAccess(Authentication caller, String merchantId) {
+        boolean ops = caller.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_OPS"));
+        return ops || caller.getName().equals(merchantId);
     }
 
     public record CheckNowResponse(PaymentStatus status, String message) {
@@ -62,7 +75,10 @@ public class PaymentController {
      * (already final, or tracking not started yet); 404 for an unknown payment.
      */
     @PostMapping("/{id}/check-now")
-    public ResponseEntity<CheckNowResponse> checkNow(@PathVariable UUID id) {
+    public ResponseEntity<CheckNowResponse> checkNow(@PathVariable UUID id, Authentication caller) {
+        if (service.merchantOf(id).filter(m -> mayAccess(caller, m)).isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
         var result = service.checkNow(id);
         return switch (result.outcome()) {
             case SIGNALLED -> ResponseEntity.accepted()

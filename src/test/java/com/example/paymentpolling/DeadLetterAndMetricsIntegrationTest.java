@@ -45,6 +45,11 @@ class DeadLetterAndMetricsIntegrationTest {
 
     @Autowired TestRestTemplate http;
 
+    /** The payment API as merchant m_dl (its API key). */
+    private TestRestTemplate shop() {
+        return TestMerchants.as(http, "m_dl");
+    }
+
     /** The demo ops account from application.yml. */
     private TestRestTemplate ops() {
         return http.withBasicAuth("ops", "ops-change-me");
@@ -122,7 +127,7 @@ class DeadLetterAndMetricsIntegrationTest {
     }
 
     private UUID create() {
-        var res = http.postForEntity("/api/payments", Map.of("merchantId", "m_dl", "amount", new BigDecimal("30.00"),
+        var res = shop().postForEntity("/api/payments", Map.of("merchantId", "m_dl", "amount", new BigDecimal("30.00"),
                 "currency", "EUR", "customerEmail", "buyer@example.com"), Map.class);
         return UUID.fromString((String) res.getBody().get("id"));
     }

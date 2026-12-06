@@ -41,6 +41,11 @@ import org.springframework.context.annotation.Import;
 class BulkPollingIntegrationTest {
 
     @Autowired TestRestTemplate http;
+
+    /** The payment API as merchant m_bulk (its API key). */
+    private TestRestTemplate shop() {
+        return TestMerchants.as(http, "m_bulk");
+    }
     @Autowired PaymentRepository payments;
     @Autowired FakePspController psp;
     @Autowired WorkflowClient workflowClient;
@@ -70,7 +75,7 @@ class BulkPollingIntegrationTest {
     }
 
     private UUID create(String amount) {
-        var res = http.postForEntity("/api/payments", Map.of("merchantId", "m_bulk", "amount", new BigDecimal(amount),
+        var res = shop().postForEntity("/api/payments", Map.of("merchantId", "m_bulk", "amount", new BigDecimal(amount),
                 "currency", "EUR", "customerEmail", "buyer@example.com"), Map.class);
         return UUID.fromString((String) res.getBody().get("id"));
     }
