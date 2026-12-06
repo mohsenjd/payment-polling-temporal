@@ -74,7 +74,8 @@ class CallbackUrlPolicyTest {
     /** URLs stored before validation existed (or that now resolve inward) are refused at send time, before any request. */
     @Test
     void senderRefusesUnsafeUrlBeforeSending() {
-        var sender = new MerchantWebhookSender(RestClient.builder(), new ObjectMapper().findAndRegisterModules(), policy, "secret");
+        var sender = new MerchantWebhookSender(RestClient.builder(), new ObjectMapper().findAndRegisterModules(), policy,
+                new WebhookSecrets(new WebhookSecrets.Properties("secret", null)));
         var event = new MerchantNotification("e1", "payment.succeeded", UUID.randomUUID(), "m", BigDecimal.ONE, "EUR",
                 "SUCCEEDED", null, Instant.now());
 

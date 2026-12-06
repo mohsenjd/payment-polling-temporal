@@ -5,6 +5,8 @@ import static org.awaitility.Awaitility.await;
 
 import com.example.paymentpolling.merchant.FakeMerchantController;
 import com.example.paymentpolling.merchant.MerchantNotification;
+import com.example.paymentpolling.notification.WebhookSecrets;
+import com.example.paymentpolling.notification.WebhookSignature;
 import com.example.paymentpolling.payment.PaymentRepository;
 import com.example.paymentpolling.payment.PaymentStatus;
 import java.math.BigDecimal;
@@ -39,6 +41,8 @@ class PaymentFlowIntegrationTest {
     @Autowired TestRestTemplate http;
     @Autowired PaymentRepository payments;
     @Autowired FakeMerchantController merchant;
+    @Autowired WebhookSecrets secrets;
+    @Autowired com.fasterxml.jackson.databind.ObjectMapper json;
     @Autowired org.springframework.jdbc.core.simple.JdbcClient jdbc;
 
     @Test
@@ -72,6 +76,36 @@ class PaymentFlowIntegrationTest {
 
     private Map<?, ?> view(UUID id) {
         return http.getForObject("/api/payments/" + id, Map.class);
+    }
+
+    @Test
+    void merchantAcceptsOnlyFreshCorrectlySignedWebhooks() throws Exception {
+        String body = json.writeValueAsString(new MerchantNotification("sig-test-" + UUID.randomUUID() + ":SUCCEEDED",
+                "payment.succeeded", UUID.randomUUID(), "m_northwind", new BigDecimal("1.00"), "EUR", "SUCCEEDED", null,
+                java.time.Instant.now()));
+        var now = java.time.Instant.now();
+
+        // Signed while m_northwind is mid-rotation (both secrets): accepted.
+        assertThat(postWebhook(body, WebhookSignature.sign(body, now, secrets.forMerchant("m_northwind"))))
+                .isEqualTo(HttpStatus.OK);
+        // The same webhook captured and replayed 10 minutes later: rejected.
+        assertThat(postWebhook(body, WebhookSignature.sign(body, now.minusSeconds(600), secrets.forMerchant("m_northwind"))))
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        // Unsigned, or signed only with the retired secret: rejected.
+        assertThat(postWebhook(body, null)).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(postWebhook(body, WebhookSignature.sign(body, now, java.util.List.of("northwind-2026-06"))))
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(merchant.list()).extracting(MerchantNotification::eventId).doesNotHaveDuplicates();
+    }
+
+    private HttpStatus postWebhook(String body, String signature) {
+        var headers = new org.springframework.http.HttpHeaders();
+        headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+        if (signature != null) {
+            headers.set(WebhookSignature.HEADER, signature);
+        }
+        return HttpStatus.valueOf(http.postForEntity("/fake-merchant/webhook",
+                new org.springframework.http.HttpEntity<>(body, headers), String.class).getStatusCode().value());
     }
 
     @Test

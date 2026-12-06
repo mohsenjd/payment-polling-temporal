@@ -371,7 +371,7 @@ async function checkHooks() {
   for (const h of list.filter(h => h.paymentId === st.id)) {
     if (st.hooks.has(h.eventId)) continue;
     st.hooks.add(h.eventId);
-    log('notify','Merchant',`Merchant's server received ${h.type}`, 'Signed with HMAC so the merchant can verify it came from us. The demo merchant fails 40% of deliveries on purpose; Temporal retried until it got through, and the stable event id lets the merchant drop duplicates.', `POST ${'/fake-merchant/webhook'}  event ${h.eventId}`);
+    log('notify','Merchant',`Merchant's server received ${h.type}`, 'Signed with this merchant\'s own secret and a timestamp: the merchant checked it came from us and rejects anything older than 5 minutes, so a captured copy can\'t be replayed. The demo merchant fails 40% of deliveries on purpose; Temporal retried until it got through, and the stable event id lets the merchant drop duplicates.', `POST ${'/fake-merchant/webhook'}  event ${h.eventId}`);
     light(['hook'], ['wf-hook']);
   }
 }

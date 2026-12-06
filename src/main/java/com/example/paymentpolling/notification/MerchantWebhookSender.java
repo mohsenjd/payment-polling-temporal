@@ -5,36 +5,35 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.UncheckedIOException;
 import java.net.UnknownHostException;
-import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
 import java.time.Duration;
-import java.util.HexFormat;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import org.springframework.beans.factory.annotation.Value;
+import java.time.Instant;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
-/** POSTs a signed JSON event to the merchant's callback URL. Any non-2xx throws, so the activity retries. */
+/**
+ * POSTs a signed JSON event to the merchant's callback URL. Any non-2xx throws, so the activity retries. Each attempt
+ * is signed afresh with the current time (see {@link WebhookSignature}), so a retried delivery stays valid while a
+ * copy captured in transit expires.
+ */
 @Component
 public class MerchantWebhookSender {
 
     private final RestClient http;
     private final ObjectMapper json;
-    private final byte[] secret;
+    private final WebhookSecrets secrets;
     private final CallbackUrlPolicy policy;
 
     public MerchantWebhookSender(RestClient.Builder builder, ObjectMapper json, CallbackUrlPolicy policy,
-                                 @Value("${demo.merchant.webhook-secret}") String secret) {
+                                 WebhookSecrets secrets) {
         this.policy = policy;
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));
         factory.setReadTimeout(Duration.ofSeconds(10));
         this.http = builder.requestFactory(factory).build();
         this.json = json;
-        this.secret = secret.getBytes(StandardCharsets.UTF_8);
+        this.secrets = secrets;
     }
 
     /**
@@ -59,19 +58,10 @@ public class MerchantWebhookSender {
         http.post().uri(url)
                 .contentType(MediaType.APPLICATION_JSON)
                 .header("X-Event-Id", event.eventId())          // merchants de-duplicate on this
-                .header("X-Signature", "sha256=" + hmac(body))  // merchants verify authenticity with this
+                .header(WebhookSignature.HEADER,                 // merchants verify authenticity and age with this
+                        WebhookSignature.sign(body, Instant.now(), secrets.forMerchant(event.merchantId())))
                 .body(body)
                 .retrieve()
                 .toBodilessEntity();
-    }
-
-    private String hmac(String body) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret, "HmacSHA256"));
-            return HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException(e);
-        }
     }
 }

@@ -35,7 +35,9 @@ demo:
     base-url: http://localhost:${server.port}/fake-psp
     fake-error-rate: 0.2       # share of status polls that get a 503
   merchant:
-    webhook-secret: change-me
+    webhook-secret: change-me  # signs webhooks for merchants without their own entry below
+    webhook-secrets:           # per merchant, newest first; during a rotation every listed secret signs
+      m_northwind: [northwind-2026-12, northwind-2026-06]   # the demo page's shop, shown mid-rotation
     require-https-callbacks: false   # true in production; the demo's fake merchant is plain http on localhost
     fake-failure-rate: 0.4     # share of webhook deliveries the fake merchant rejects
   email:
