@@ -37,6 +37,19 @@ public class PspClient {
         return res.reference();
     }
 
+    /**
+     * Asks the provider to cancel a payment that hasn't settled. Returns the payment as it is afterwards: CANCELED,
+     * or, when the provider answers 409 because it already settled, its final status (a cancel that came too late).
+     * A 404 (unknown reference) is thrown as {@link HttpClientErrorException.NotFound}.
+     */
+    public PspPaymentResponse cancelPayment(String reference) {
+        try {
+            return http.post().uri("/payments/{ref}/cancel", reference).retrieve().body(PspPaymentResponse.class);
+        } catch (HttpClientErrorException.Conflict e) {
+            return e.getResponseBodyAs(PspPaymentResponse.class);
+        }
+    }
+
     public PspPaymentResponse getPayment(String reference) {
         return http.get().uri("/payments/{ref}", reference).retrieve().body(PspPaymentResponse.class);
     }

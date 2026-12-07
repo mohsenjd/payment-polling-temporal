@@ -58,6 +58,18 @@ class FakePspStore {
                 .param(idempotencyKey).query(FakePspStore::map).single();
     }
 
+    /**
+     * Cancels a payment that hasn't settled yet, atomically: it then settles as CANCELED right now (so it also shows
+     * up in the changes feed). Returns false if it had already settled, is unknown, or is lost.
+     */
+    boolean cancelIfUnsettled(String reference, Instant now) {
+        return jdbc.sql("update fake_psp_payments set final_status = 'CANCELED', settles_at = :now "
+                        + "where reference = :ref and not lost and (final_status is null or settles_at > :now)")
+                .param("now", Timestamp.from(now))
+                .param("ref", reference)
+                .update() == 1;
+    }
+
     Optional<FakePayment> byReference(String reference) {
         return jdbc.sql("select " + COLUMNS + " from fake_psp_payments where reference = ?")
                 .param(reference).query(FakePspStore::map).optional();

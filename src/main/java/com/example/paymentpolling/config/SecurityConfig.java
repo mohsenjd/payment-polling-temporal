@@ -55,7 +55,8 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/payments").hasRole(MerchantApiKeyFilter.ROLE)
                         .requestMatchers(HttpMethod.GET, "/api/payments", "/api/payments/*").hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
-                        .requestMatchers(HttpMethod.POST, "/api/payments/*/check-now").hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
+                        .requestMatchers(HttpMethod.POST, "/api/payments/*/check-now", "/api/payments/*/cancel")
+                        .hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
                         .anyRequest().denyAll())
                 .addFilterBefore(new MerchantApiKeyFilter(merchants), BasicAuthenticationFilter.class)
                 .httpBasic(basic -> basic.authenticationEntryPoint((req, res, e) -> writeUnauthorized(res, "Unknown ops credentials")))

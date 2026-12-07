@@ -11,6 +11,7 @@ import com.example.paymentpolling.payment.PaymentRepository;
 import com.example.paymentpolling.payment.PaymentStatus;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -159,6 +160,59 @@ class PaymentFlowIntegrationTest {
         assertThat(lister.getForEntity("/api/payments?limit=101", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(lister.getForEntity("/api/payments?status=PAID", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(lister.getForEntity("/api/payments?cursor=garbage", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    void merchantCancelsAPendingPayment() {
+        UUID id = create("10.99"); // never settles on its own
+        await().atMost(Duration.ofSeconds(30)).until(() -> payments.findById(id).orElseThrow().getPspReference() != null);
+
+        // Another merchant can't, and can't tell the payment exists.
+        assertThat(TestMerchants.as(http, "m_other").postForEntity("/api/payments/" + id + "/cancel", null, String.class)
+                .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+
+        var res = shop().postForEntity("/api/payments/" + id + "/cancel", null, Map.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(res.getBody().get("status")).isEqualTo("PENDING"); // the provider decides; GET shows the outcome
+
+        awaitStatus(id, PaymentStatus.CANCELED);
+        assertThat(payments.findById(id).orElseThrow().getFailureReason()).isEqualTo("Canceled at the request of merchant m_it");
+        awaitMerchantEvent(id + ":CANCELED");
+        assertThat(merchant.list()).filteredOn(e -> e.eventId().equals(id + ":CANCELED"))
+                .extracting(MerchantNotification::type).containsOnly("payment.canceled");
+        assertThat(jdbc.sql("select final_status from fake_psp_payments where client_reference = ?").param(id.toString())
+                .query(String.class).single()).isEqualTo("CANCELED");
+
+        // Final now: a second cancel is refused, with the status.
+        var again = shop().postForEntity("/api/payments/" + id + "/cancel", null, Map.class);
+        assertThat(again.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(again.getBody().get("status")).isEqualTo("CANCELED");
+        @SuppressWarnings("unchecked")
+        var canceled = (List<Map<String, Object>>) shop().getForObject("/api/payments?status=CANCELED&limit=100", Map.class).get("items");
+        assertThat(canceled).extracting(i -> (Object) i.get("id")).contains(id.toString());
+    }
+
+    @Test
+    void cancelingASettledPaymentIsRefused() {
+        UUID id = create("25.00");
+        awaitStatus(id, PaymentStatus.SUCCEEDED);
+
+        var res = shop().postForEntity("/api/payments/" + id + "/cancel", null, Map.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(res.getBody().get("status")).isEqualTo("SUCCEEDED");
+        assertThat(res.getBody().get("message")).isEqualTo("Payment is already final; it can no longer be canceled");
+    }
+
+    /** The provider side of a cancel that comes too late: it answers 409 with the status it settled at. */
+    @Test
+    void providerRefusesToCancelWhatItAlreadySettled(@Autowired com.example.paymentpolling.psp.PspClient psp) {
+        String settled = psp.createPayment(UUID.randomUUID(), new BigDecimal("25.00"), "EUR"); // settles instantly here
+        assertThat(psp.cancelPayment(settled).status()).isEqualTo(com.example.paymentpolling.psp.PspStatus.SUCCEEDED);
+
+        String open = psp.createPayment(UUID.randomUUID(), new BigDecimal("25.99"), "EUR"); // never settles
+        assertThat(psp.cancelPayment(open).status()).isEqualTo(com.example.paymentpolling.psp.PspStatus.CANCELED);
+        assertThat(psp.cancelPayment(open).status()).isEqualTo(com.example.paymentpolling.psp.PspStatus.CANCELED); // idempotent
+        assertThat(psp.getPayment(open).status()).isEqualTo(com.example.paymentpolling.psp.PspStatus.CANCELED);
     }
 
     @Test

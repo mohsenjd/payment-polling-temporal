@@ -12,6 +12,7 @@ For each payment the workflow:
 3. **Records** the final status with an idempotent compare-and-set (`UPDATE … WHERE status = 'PENDING'`).
 4. **Emails the customer** and **sends a signed webhook to the merchant**, in parallel, with independent retries.
 5. **Expires** the payment if the provider has not settled it before the deadline (3 minutes in the demo).
+6. **Cancels** it at the provider if the merchant asks while it's still pending (a signal), unless it already settled.
 
 ```
   POST /api/payments
@@ -27,7 +28,8 @@ For each payment the workflow:
  │      │                                    ├─► sendCustomerEmail  ─┐   │
  │      no                                   └─► notifyMerchant     ─┴─► [notifications queue]
  │    past deadline? ── yes ──► EXPIRED, notify                          │
- │    durable timer (wakes early on checkNow signal), backoff            │
+ │    durable timer (wakes early on checkNow / cancel signal), backoff   │
+ │    cancel requested? → cancelPayment instead of fetchStatus           │
  └───────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -120,7 +122,7 @@ Create payments. The fake provider decides the outcome from the cents:
 | Amount ends in | Outcome |
 |---|---|
 | `.13` | DECLINED → payment `FAILED` |
-| `.99` | never settles → payment `EXPIRED` after 3 min |
+| `.99` | never settles → payment `EXPIRED` after 3 min (or cancel it: `CANCELED`) |
 | `.98` | settles as SUCCEEDED after 4 min, i.e. *after* we expired it → see [Reconciliation](#reconciliation) |
 | `.97` | accepted, then "lost": the provider answers 404 for it → payment `EXPIRED` after 3 checks (seconds, not 3 min), and reconciliation flags it |
 | over `10000` | rejected at creation (422) → payment `FAILED`, no polling |
@@ -133,6 +135,7 @@ curl -s -X POST localhost:8080/api/payments -H "$KEY" -H 'Content-Type: applicat
 
 curl -s -H "$KEY" localhost:8080/api/payments/<id>         # status + live progress while the workflow runs
 curl -s -H "$KEY" -X POST localhost:8080/api/payments/<id>/check-now   # signal: poll right now
+curl -s -H "$KEY" -X POST localhost:8080/api/payments/<id>/cancel      # signal: cancel at the provider (202; GET for the outcome)
 curl -s -H "$KEY" 'localhost:8080/api/payments?status=PENDING&limit=20'  # your payments, newest first
 curl -s localhost:8080/fake-merchant/webhook             # webhooks the merchant accepted
 ```
@@ -164,8 +167,8 @@ merchant sees only its own payments; anyone else's is a `404`, so it can't even 
 To add a merchant: generate a long random key, give it to the merchant once, and store only its hash:
 `insert into merchants (id, name, api_key_hash) values ('m_x', 'X', '<printf %s KEY | shasum -a 256>')`.
 
-**Ops** use HTTP Basic on `/api/admin/**` and `/actuator/**`, and may also read any payment and call check-now
-(support), but not create payments. Accounts come from `demo.security`:
+**Ops** use HTTP Basic on `/api/admin/**` and `/actuator/**`, and may also read any payment, call check-now and
+cancel (support; cancels are logged to `audit`), but not create payments. Accounts come from `demo.security`:
 
 | Account | Demo password | May use |
 |---|---|---|
@@ -184,7 +187,7 @@ scrapes them every 5 s:
 
 | Metric | What it tells you |
 |---|---|
-| `payments_accepted_total`, `payments_finalized_total{status}` | Throughput and outcome mix (SUCCEEDED / FAILED / EXPIRED) |
+| `payments_accepted_total`, `payments_finalized_total{status}` | Throughput and outcome mix (SUCCEEDED / FAILED / EXPIRED / CANCELED) |
 | `payment_time_to_final_seconds{status}` (histogram) | How long customers wait for a result; p50/p95/p99 |
 | `payments_pending`, `payments_pending_oldest_age_seconds` | Backlog, and whether tracking is stuck |
 | `notifications_attempts_total{channel,outcome}` | Email and webhook delivery attempts, including failed ones that will be retried |
@@ -345,6 +348,7 @@ and the Hibernate schema validation are exercised on every build.
 | Applying status twice | `PaymentRepository.finalizeIfPending` only updates rows still `PENDING`; notifications are only sent by the call that made the change. A 0-row update for a payment that doesn't exist fails the workflow loudly instead of being treated as "already done". |
 | Finalize committed, but the activity result was lost | E.g. the worker crashes right after the commit, so Temporal retries the activity and the retry updates 0 rows. `finalized_by` stores the workflow ID that made the change; when the retry finds its own ID there it still returns "changed", so the customer and merchant are notified. A payment finalized by someone else (or before this column existed) still returns "unchanged". |
 | Provider rejects the payment | 4xx (except 408/429) on create is non-retryable → payment `FAILED` with the provider's reason. Provider unreachable until the deadline → `EXPIRED` (unknown outcome, flag for reconciliation). |
+| Canceling a pending payment | `POST /api/payments/{id}/cancel` signals the workflow (`202`): it wakes from its timer and calls the provider's cancel instead of the next status check. The provider has the final word: `CANCELED`, or `409` with the status it already settled at, which the payment then gets (`SUCCEEDED` stays paid; that needs a refund). If the provider is down, the workflow keeps trying on its usual schedule and the payment stays `PENDING`. A cancel during submission is sent once the provider has the reference. Not before: until then nothing exists to cancel. Already final → `409` from the API. No `getVersion` needed: the new code only runs after a cancel signal, which no older history contains (the replay test checks it). The reason records who asked; customer and merchant are notified (`payment.canceled`). |
 | Provider doesn't know our reference | A 404 on a status read is not retried. After `demo.polling.unknown-reference-limit` (3) such answers in a row, polling stops and the payment is `EXPIRED` with the reason, instead of polling a dead reference until the deadline; reconciliation then flags it (`UNKNOWN_REFERENCE`) for a person. A real answer resets the count, an outage doesn't. Not `FAILED`: we can't prove no money moved. Workflows that started before this change keep the old behaviour (`Workflow.getVersion`). |
 | Client retries `POST /api/payments` (timeout, network blip) | Send an `Idempotency-Key` header (e.g. a UUID per checkout attempt). Same merchant + key + request → the original payment, `201` with `Idempotent-Replayed: true`; same key with a different request → `422`. A unique index on `(merchant_id, idempotency_key)` makes concurrent retries create exactly one payment. The request is compared by a SHA-256 of its normalised fields, so `25` and `25.00` match. Keys are kept with the payment, not expired. Without the header, every request creates a payment. |
 | Caller-supplied callback URL (SSRF) | `merchantCallbackUrl` must be http(s) (`demo.merchant.require-https-callbacks=true` for https only), without credentials, and must not resolve to a loopback, private, link-local (cloud metadata), CGNAT or unique-local address. Checked on create (400) and again before every webhook attempt; an unsafe URL is dead-lettered without retrying. POST redirects aren't followed. DNS rebinding between the check and the request is not covered: in production, also send webhooks through an egress proxy. The configured default URL is exempt. |
@@ -371,6 +375,7 @@ and the Hibernate schema validation are exercised on every build.
   the provider's daily settlement report, which catches what status checks can't (e.g. later chargebacks).
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty) and add a Grafana dashboard.
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) and record who made each decision in the database, not just the log.
+- Refunds, for payments that already succeeded (a cancel only works before the provider settles).
 - Give merchants a way to create and rotate their own API keys (today: an `insert` by hand; a key can't be rotated without downtime because each merchant has exactly one). Rate-limit the API per merchant.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start.
 - Raise `unknown-reference-limit` if your provider's reads can lag right after a create (a fresh reference may 404 briefly).

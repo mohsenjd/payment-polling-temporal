@@ -14,6 +14,12 @@ public interface PspActivities {
 
     PspPaymentResponse fetchStatus(String pspReference);
 
+    /**
+     * Asks the provider to cancel; returns the payment afterwards (CANCELED, or its final status if it had already
+     * settled). An unknown reference fails like {@link #fetchStatus}.
+     */
+    PspPaymentResponse cancelPayment(String pspReference);
+
     /** The provider's record of our payment, looked up by our id; null if the provider has none. */
     PspPaymentResponse findByClientReference(String paymentId);
 }

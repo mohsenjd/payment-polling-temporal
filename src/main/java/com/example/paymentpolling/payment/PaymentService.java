@@ -218,33 +218,45 @@ public class PaymentService {
         return payments.findById(id).map(p -> PaymentView.of(p, progress(p)));
     }
 
-    /** What {@link #checkNow} did. {@code status} is the payment's status when it answered (null if unknown). */
-    public record CheckNowResult(Outcome outcome, PaymentStatus status) {
+    /** What a signal to the payment's workflow did. {@code status} is the payment's status then (null if unknown). */
+    public record SignalResult(Outcome outcome, PaymentStatus status) {
         public enum Outcome { SIGNALLED, UNKNOWN_PAYMENT, ALREADY_FINAL, NOT_TRACKED }
     }
 
     /**
      * Ask the workflow to poll right away instead of waiting for its next timer (e.g. support clicked "refresh").
-     * Only a PENDING payment has a running workflow to ask; a final one's workflow has completed.
      */
-    public CheckNowResult checkNow(UUID id) {
+    public SignalResult checkNow(UUID id) {
+        return signalIfPending(id, PaymentTrackingWorkflow::checkNow);
+    }
+
+    /**
+     * Ask the workflow to cancel the payment at the provider. Asynchronous: the provider decides, and GET shows the
+     * outcome (CANCELED, or the status it had already settled at).
+     */
+    public SignalResult cancel(UUID id, String requestedBy) {
+        return signalIfPending(id, wf -> wf.cancel(requestedBy));
+    }
+
+    /** Only a PENDING payment has a running workflow to signal; a final one's workflow has completed. */
+    private SignalResult signalIfPending(UUID id, java.util.function.Consumer<PaymentTrackingWorkflow> signal) {
         Optional<Payment> payment = payments.findById(id);
         if (payment.isEmpty()) {
-            return new CheckNowResult(CheckNowResult.Outcome.UNKNOWN_PAYMENT, null);
+            return new SignalResult(SignalResult.Outcome.UNKNOWN_PAYMENT, null);
         }
         if (payment.get().getStatus() != PaymentStatus.PENDING) {
-            return new CheckNowResult(CheckNowResult.Outcome.ALREADY_FINAL, payment.get().getStatus());
+            return new SignalResult(SignalResult.Outcome.ALREADY_FINAL, payment.get().getStatus());
         }
         try {
-            workflowClient.newWorkflowStub(PaymentTrackingWorkflow.class, workflowId(id)).checkNow();
-            return new CheckNowResult(CheckNowResult.Outcome.SIGNALLED, PaymentStatus.PENDING);
+            signal.accept(workflowClient.newWorkflowStub(PaymentTrackingWorkflow.class, workflowId(id)));
+            return new SignalResult(SignalResult.Outcome.SIGNALLED, PaymentStatus.PENDING);
         } catch (WorkflowNotFoundException e) {
             // Either it finished between our read and the signal, or it was never started
             // (Temporal was down at creation; PendingPaymentStarter will start it).
             PaymentStatus now = payments.findById(id).map(Payment::getStatus).orElse(PaymentStatus.PENDING);
             return now == PaymentStatus.PENDING
-                    ? new CheckNowResult(CheckNowResult.Outcome.NOT_TRACKED, now)
-                    : new CheckNowResult(CheckNowResult.Outcome.ALREADY_FINAL, now);
+                    ? new SignalResult(SignalResult.Outcome.NOT_TRACKED, now)
+                    : new SignalResult(SignalResult.Outcome.ALREADY_FINAL, now);
         }
     }
 

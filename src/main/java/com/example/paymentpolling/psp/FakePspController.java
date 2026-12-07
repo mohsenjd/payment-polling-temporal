@@ -30,6 +30,8 @@ import org.springframework.web.bind.annotation.*;
  *       polling gave up (shows reconciliation of a late success); ending in <b>.97</b> is accepted and then
  *       "lost": status reads and lookups answer 404 (shows giving up on a reference the provider doesn't know).</li>
  *   <li>{@code GET /payments?clientReference=…} finds a payment by our id.</li>
+ *   <li>{@code POST /payments/{ref}/cancel} cancels a payment that hasn't settled; once it has, 409 with its final
+ *       status (the cancel came too late).</li>
  *   <li>Amount over <b>10,000</b> is rejected at creation with 422 (shows a non-retryable rejection).</li>
  *   <li>Otherwise 85 % SUCCEEDED, 15 % DECLINED (configurable).</li>
  *   <li>{@code GET /payments/changes?since=…} lists status changes in bulk, with cursor paging.</li>
@@ -114,6 +116,23 @@ public class FakePspController {
         return store.byReference(reference)
                 .filter(p -> !p.lost())
                 .map(p -> ResponseEntity.ok(view(p)))
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    @PostMapping("/payments/{reference}/cancel")
+    public ResponseEntity<PspPaymentResponse> cancel(@PathVariable String reference) {
+        count("cancel");
+        if (ThreadLocalRandom.current().nextDouble() < errorRate) {
+            log.info("[fake-psp] simulating 503 on cancel of {}", reference);
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
+        boolean canceled = store.cancelIfUnsettled(reference, Instant.now());
+        return store.byReference(reference)
+                .filter(p -> !p.lost())
+                .map(p -> {
+                    log.info("[fake-psp] cancel {}: {}", reference, canceled ? "canceled" : "too late, already " + p.finalStatus());
+                    return ResponseEntity.status(canceled ? HttpStatus.OK : HttpStatus.CONFLICT).body(view(p));
+                })
                 .orElse(ResponseEntity.notFound().build());
     }
 

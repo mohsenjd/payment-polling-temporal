@@ -66,6 +66,8 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
     private String lastPspStatus;
     private long nextPollAtMs;
     private int unknownInARow;
+    private boolean cancelRequested;
+    private String cancelRequestedBy;
 
     @Override
     public void track(TrackPaymentInput in) {
@@ -100,16 +102,21 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
                 res = pushedUpdate; // learned from the bulk feed: no need to call the provider
                 pushedUpdate = null;
             } else {
-                res = poll(pspReference);
+                // A pending cancel replaces the poll: its answer is the payment's status too.
+                res = askProvider(pspReference, cancelRequested);
                 pollsThisRun++;
             }
 
             if (res != null && res.status().isFinal()) {
                 PaymentStatus status = switch (res.status()) {
-                    case SUCCEEDED -> PaymentStatus.SUCCEEDED;
+                    case SUCCEEDED -> PaymentStatus.SUCCEEDED; // also when our cancel came too late: money moved
+                    case CANCELED -> PaymentStatus.CANCELED;
                     default -> PaymentStatus.FAILED;
                 };
-                complete(in.paymentId(), status, res.declineReason());
+                String reason = status != PaymentStatus.CANCELED ? res.declineReason()
+                        : cancelRequestedBy != null ? "Canceled at the request of " + cancelRequestedBy
+                        : "Canceled at the provider";
+                complete(in.paymentId(), status, reason);
                 return;
             }
 
@@ -129,7 +136,8 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
             }
 
             // Keep event history bounded for payments that stay pending a long time.
-            if (pollsThisRun >= cfg.pollsBeforeContinueAsNew()) {
+            // Not while a cancel is pending: the request would be lost with this run's state. The deadline bounds it.
+            if (pollsThisRun >= cfg.pollsBeforeContinueAsNew() && !cancelRequested) {
                 log.info("Continuing as new after {} polls", polls);
                 Workflow.continueAsNew(in.continueWith(pspReference, deadline, interval, polls));
             }
@@ -178,12 +186,16 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
     }
 
     /**
+     * Polls, or with {@code cancel} asks the provider to cancel; either way the answer is the payment's status.
      * Returns null when the provider could not be reached even after retries, or said it doesn't know the reference;
      * the loop tries again later. Only an actual answer resets the run of "unknown" replies; outages don't.
      */
-    private PspPaymentResponse poll(String pspReference) {
+    private PspPaymentResponse askProvider(String pspReference, boolean cancel) {
         try {
-            PspPaymentResponse res = psp.fetchStatus(pspReference);
+            PspPaymentResponse res = cancel ? psp.cancelPayment(pspReference) : psp.fetchStatus(pspReference);
+            if (cancel) {
+                log.info("Asked the provider to cancel {}: now {}", pspReference, res.status());
+            }
             polls++;
             unknownInARow = 0;
             lastPspStatus = res.status().name();
@@ -242,6 +254,15 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
     }
 
     @Override
+    public void cancel(String requestedBy) {
+        if (!cancelRequested) {
+            cancelRequested = true;
+            cancelRequestedBy = requestedBy;
+        }
+        checkNowRequested = true; // wake the timer: cancel now rather than at the next poll
+    }
+
+    @Override
     public void providerUpdate(PspPaymentResponse update) {
         providerUpdates++;
         lastPspStatus = update.status().name();
@@ -252,7 +273,8 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
 
     @Override
     public TrackingProgress progress() {
-        return new TrackingProgress(phase, polls, pollErrors, providerUpdates, lastPspStatus,
+        boolean canceling = cancelRequested && (phase.equals("STARTING") || phase.equals("SUBMITTING") || phase.equals("POLLING"));
+        return new TrackingProgress(canceling ? "CANCELING" : phase, polls, pollErrors, providerUpdates, lastPspStatus,
                 nextPollAtMs == 0 ? null : Instant.ofEpochMilli(nextPollAtMs).toString());
     }
 

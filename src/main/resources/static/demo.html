@@ -193,6 +193,7 @@ const SCENARIOS = [
   {id:'declined', title:'Card declined', amount:'10.13', why:'Bank says no: FAILED with the reason.'},
   {id:'late', title:'Bank answers late', amount:'10.98', why:'No answer within 3 min, so EXPIRED; the bank then says yes at 4 min. Reconciliation catches it and ops decides.'},
   {id:'never', title:'Bank never answers', amount:'10.99', why:'EXPIRED after 3 min, then reconciliation keeps checking.'},
+  {id:'cancel', title:'Customer cancels', amount:'10.99', why:'The bank hasn\'t answered yet: click "Cancel payment" on the waiting screen. The provider confirms, so CANCELED. (A cancel that comes after the bank said yes is refused: the payment stays paid.)'},
   {id:'lost', title:'Provider loses the payment', amount:'10.97', why:'Provider says "no such payment": we stop asking after 3 tries, within seconds.'},
   {id:'big', title:'Over the provider\'s limit', amount:'20000.00', why:'Provider refuses it outright: FAILED, nothing to poll.'},
   {id:'invalid', title:'Invalid order data', amount:'100.50', currency:'JPY', why:'Yen has no cents, and the callback URL points at a cloud metadata address: refused with 400.'},
@@ -241,7 +242,9 @@ function processingScreen() {
   const next = st.nextPollAt ? Math.max(0, Math.round((Date.parse(st.nextPollAt) - Date.now())/1000)) : null;
   screen(`<div class="spinner" aria-hidden="true"></div><div class="big">Confirming your payment…</div>
     <p class="muted">${money(st.scenario)} to Northwind Coffee. You can close this page: we'll email you the result.</p>
-    <p class="small muted" aria-live="polite">${st.ref ? `Checked with your bank ${st.polls} time${st.polls===1?'':'s'}${next!==null?`, next check in ${next}s`:''}.` : 'Sending it to your bank…'}</p>`);
+    <p class="small muted" aria-live="polite">${st.ref ? `Checked with your bank ${st.polls} time${st.polls===1?'':'s'}${next!==null?`, next check in ${next}s`:''}.` : 'Sending it to your bank…'}</p>
+    ${st.cancelAsked ? '<p class="small muted">Canceling: waiting for your bank to confirm…</p>'
+      : '<div class="row"><button onclick="window.__demoCancel()">Cancel payment</button></div>'}`);
 }
 function finalScreen() {
   const s = st.status, late = st.rec === 'ACCEPTED';
@@ -251,6 +254,8 @@ function finalScreen() {
     <p class="muted">${esc(friendlyReason(st.reason))} You have not been charged.</p>${again}`);
   else if (s === 'EXPIRED') screen(`<div class="badge warn">?</div><div class="big">We could not confirm your payment</div>
     <p class="muted">Your bank hasn't given us a final answer. Please don't pay again yet: we keep checking and will email you as soon as we know.</p>${again}`);
+  else if (s === 'CANCELED') screen(`<div class="badge warn">↺</div><div class="big">Payment canceled</div>
+    <p class="muted">You canceled it before your bank completed it. You have not been charged.</p>${again}`);
 }
 function friendlyReason(r) {
   if (!r) return 'Your bank declined it.';
@@ -324,6 +329,17 @@ function onPayment(p) {
     light(['wf','psp'], ['wf-psp']);
   }
   if (t) {
+    if (t.phase === 'CANCELING' && st.phase !== 'CANCELING') { phaseEvent(t.phase); st.phase = t.phase; }
+    // The cancel's answer is always final (CANCELED, or what the provider had already settled at); a non-final
+    // answer is a status check that ran before the cancel arrived.
+    const FINAL = ['CANCELED','SUCCEEDED','DECLINED','ERROR'];
+    if (t.polls > st.polls && st.cancelAsked && FINAL.includes(t.lastPspStatus)) {
+      const ok = t.lastPspStatus === 'CANCELED';
+      log('provider','Provider', ok ? 'Asked the provider to cancel: it confirmed' : `Asked the provider to cancel: too late, already ${t.lastPspStatus}`,
+        ok ? 'Instead of the next status check, the workflow sent the cancel. Nothing was charged.' : 'The provider has the final word: money moved, so the payment is not canceled. It would need a refund.',
+        `POST /payments/${st.ref}/cancel → ${ok ? '200' : '409'} ${t.lastPspStatus}`);
+      light(['wf','psp'], ['wf-psp']); st.polls = t.polls;
+    }
     if (t.polls > st.polls) {
       log('provider','Provider',`Asked the provider (check #${t.polls}): ${t.lastPspStatus}`,
         t.polls === 1 ? 'The provider never calls back, so the workflow asks: every 2 s at first, then less and less often. The wait between checks is a durable Temporal timer: it survives an app crash or restart.' : (t.lastPspStatus === 'SUCCEEDED' || t.lastPspStatus === 'DECLINED' ? 'A final answer: the workflow stops polling.' : 'Not final yet; the workflow waits a bit longer before the next check.'),
@@ -343,13 +359,17 @@ function onPayment(p) {
     const wasPending = st.status === 'PENDING';
     st.status = p.status; st.reason = p.failureReason;
     // The workflow often finishes between two refreshes; its last poll is then only visible through the outcome.
-    const finalPsp = p.status === 'SUCCEEDED' ? 'SUCCEEDED' : p.status === 'FAILED' && st.ref ? 'DECLINED' : null;
+    const finalPsp = p.status === 'SUCCEEDED' ? 'SUCCEEDED' : p.status === 'CANCELED' ? 'CANCELED' : p.status === 'FAILED' && st.ref ? 'DECLINED' : null;
     if (finalPsp && wasPending && st.lastPsp !== finalPsp) {
-      log('provider','Provider',`Provider gave its final answer: ${finalPsp}`, 'The workflow stops polling.', `GET /payments/${st.ref} → ${finalPsp}`);
+      if (st.cancelAsked) log('provider','Provider', finalPsp === 'CANCELED' ? 'Provider confirmed the cancel' : `Too late to cancel: the provider already said ${finalPsp}`,
+        finalPsp === 'CANCELED' ? 'Nothing was charged.' : 'The provider has the final word: money moved, so the payment is not canceled. It would need a refund.',
+        `POST /payments/${st.ref}/cancel → ${finalPsp === 'CANCELED' ? '200' : '409'} ${finalPsp}`);
+      else log('provider','Provider',`Provider gave its final answer: ${finalPsp}`, 'The workflow stops polling.', `GET /payments/${st.ref} → ${finalPsp}`);
       light(['wf','psp'], ['wf-psp']); st.lastPsp = finalPsp;
     }
     const why = {SUCCEEDED:'Saved exactly once: the update only applies while the payment is still pending, so a retry or a second worker can\'t apply it twice.',
       FAILED:'Saved with the provider\'s reason. Nothing more to poll.',
+      CANCELED:'Saved with who asked for it. The customer gets an email and the merchant a payment.canceled webhook, like any other outcome.',
       EXPIRED:'EXPIRED means "we stopped waiting", not "no money moved". The customer is told we could not confirm it, and a reconciliation workflow will keep checking with the provider.'}[p.status];
     log('workflow','Workflow',`Final status saved: ${p.status}${p.failureReason?` (${p.failureReason})`:''}`, why, `UPDATE payments SET status = '${p.status}' WHERE id = … AND status = 'PENDING'`);
     light(['wf','db'], ['wf-db']);
@@ -362,6 +382,7 @@ function onPayment(p) {
 function phaseEvent(phase) {
   const m = {
     SUBMITTING:['Workflow is sending the payment to the provider','Retries quietly if the provider is down, until the payment\'s deadline.'],
+    CANCELING:['Workflow will cancel instead of polling','The signal woke its timer. If the provider is down it keeps trying; meanwhile the payment stays PENDING, since only the provider can say whether it was in time.'],
     FINALIZING:['Workflow got a final outcome and is saving it',''],
     NOTIFYING:['Workflow is telling the customer and the merchant','The email and the webhook are sent in parallel and retried separately, so a merchant outage never delays the customer\'s email.'],
   }[phase];
@@ -453,6 +474,18 @@ $('checknow').onclick = async () => {
   light(['api','wf'], ['api-wf']);
 };
 $('pay').onclick = pay;
+window.__demoCancel = async () => {
+  if (!st.id || st.cancelAsked) return;
+  st.cancelAsked = true; processingScreen();
+  log('customer','Customer','Clicked "Cancel payment"', 'The shop\'s server asks our API to cancel it, with its API key.', '');
+  const res = await fetch(`/api/payments/${st.id}/cancel`, {method:'POST', headers: readAuth()});
+  const b = await res.json().catch(() => ({}));
+  log('api','API', res.status === 202 ? '202 Accepted: cancellation requested' : `cancel answered ${res.status}`,
+    res.status === 202 ? 'Not done yet: the API only signals the payment\'s workflow, which asks the provider. The provider has the final word: if it already settled, the payment stays paid.' : (b.message || ''),
+    `POST /api/payments/…/cancel → ${res.status}${b.status ? ' · status ' + b.status : ''}`);
+  light(['api','wf'], ['api-wf']);
+  if (res.status !== 202) { st.cancelAsked = false; }
+};
 
 // demo.html?payment=<id>: follow a payment created elsewhere (curl, an earlier run of this page)
 async function follow(id) {

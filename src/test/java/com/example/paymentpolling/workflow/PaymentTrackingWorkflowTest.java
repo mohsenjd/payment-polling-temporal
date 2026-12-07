@@ -301,6 +301,98 @@ class PaymentTrackingWorkflowTest {
         verify(payments).finalizePayment(id, PaymentStatus.SUCCEEDED, null);
     }
 
+    // --- cancel ---
+
+    @Test
+    void cancelWakesTheWorkflowAndCancelsAtTheProvider() {
+        when(psp.createPayment(anyString(), any(), anyString())).thenReturn("psp_c1");
+        when(psp.cancelPayment("psp_c1")).thenReturn(status(PspStatus.CANCELED));
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+        String id = UUID.randomUUID().toString();
+        PaymentTrackingWorkflow wf = stub(id);
+        long start = env.currentTimeMillis();
+        WorkflowClient.start(wf::track, new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, NOTIFY, 0, 0, 0));
+
+        env.sleep(Duration.ofSeconds(5)); // waiting for its first poll at 60s
+        assertThat(wf.progress().phase()).isEqualTo("POLLING");
+        wf.cancel("merchant m_x");
+        WorkflowStub.fromTyped(wf).getResult(Void.class);
+
+        assertThat(env.currentTimeMillis() - start).isLessThan(BULK.firstPollDelayMs()); // didn't wait for the timer
+        verify(psp, never()).fetchStatus(anyString()); // the cancel's answer is the status
+        verify(payments).finalizePayment(id, PaymentStatus.CANCELED, "Canceled at the request of merchant m_x");
+        verify(notifications).sendCustomerEmail(id);
+        verify(notifications).notifyMerchant(id);
+    }
+
+    @Test
+    void cancelThatComesTooLateKeepsWhatTheProviderSettled() {
+        when(psp.createPayment(anyString(), any(), anyString())).thenReturn("psp_c2");
+        when(psp.cancelPayment("psp_c2")).thenReturn(status(PspStatus.SUCCEEDED)); // provider: 409, already succeeded
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+        String id = UUID.randomUUID().toString();
+        PaymentTrackingWorkflow wf = stub(id);
+        WorkflowClient.start(wf::track, new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, NOTIFY, 0, 0, 0));
+
+        env.sleep(Duration.ofSeconds(5));
+        wf.cancel("merchant m_x");
+        WorkflowStub.fromTyped(wf).getResult(Void.class);
+
+        verify(payments).finalizePayment(id, PaymentStatus.SUCCEEDED, null); // money moved: not CANCELED
+    }
+
+    @Test
+    void cancelKeepsTryingThroughAProviderOutage() {
+        when(psp.createPayment(anyString(), any(), anyString())).thenReturn("psp_c3");
+        when(psp.cancelPayment("psp_c3"))
+                .thenThrow(ApplicationFailure.newNonRetryableFailure("down", "Outage")) // this attempt gives up
+                .thenReturn(status(PspStatus.CANCELED));                                // the next one works
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+        String id = UUID.randomUUID().toString();
+        PaymentTrackingWorkflow wf = stub(id);
+        WorkflowClient.start(wf::track, new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, NOTIFY, 0, 0, 0));
+
+        env.sleep(Duration.ofSeconds(5));
+        wf.cancel("ops user ops");
+        wf.cancel("merchant m_x"); // a second request changes nothing
+        WorkflowStub.fromTyped(wf).getResult(Void.class);
+
+        verify(psp, times(2)).cancelPayment("psp_c3");
+        verify(psp, never()).fetchStatus(anyString()); // retried the cancel, not a poll
+        verify(payments).finalizePayment(id, PaymentStatus.CANCELED, "Canceled at the request of ops user ops");
+    }
+
+    @Test
+    void cancelDuringSubmissionIsSentOnceTheProviderHasTheReference() {
+        when(psp.createPayment(anyString(), any(), anyString())).thenAnswer(inv -> {
+            Thread.sleep(500); // still submitting when the cancel arrives
+            return "psp_c4";
+        });
+        when(psp.cancelPayment("psp_c4")).thenReturn(status(PspStatus.CANCELED));
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+        String id = UUID.randomUUID().toString();
+        PaymentTrackingWorkflow wf = stub(id);
+        WorkflowClient.start(wf::track, new TrackPaymentInput(id, AMOUNT, "EUR", null, BULK, NOTIFY, 0, 0, 0));
+
+        wf.cancel("merchant m_x");
+        WorkflowStub.fromTyped(wf).getResult(Void.class);
+
+        var order = inOrder(psp, payments);
+        order.verify(psp).createPayment(eq(id), any(), eq("EUR"));
+        order.verify(psp).cancelPayment("psp_c4");
+        order.verify(payments).finalizePayment(id, PaymentStatus.CANCELED, "Canceled at the request of merchant m_x");
+    }
+
+    @Test
+    void canceledReportedByTheProviderItselfIsCanceled() {
+        when(psp.fetchStatus("psp_c5")).thenReturn(status(PspStatus.CANCELED)); // e.g. canceled in its dashboard
+        when(payments.finalizePayment(anyString(), any(), any())).thenReturn(true);
+
+        String id = run("psp_c5");
+
+        verify(payments).finalizePayment(id, PaymentStatus.CANCELED, "Canceled at the provider");
+    }
+
     private PaymentTrackingWorkflow stub(String paymentId) {
         return env.getWorkflowClient().newWorkflowStub(PaymentTrackingWorkflow.class,
                 WorkflowOptions.newBuilder()

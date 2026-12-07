@@ -44,6 +44,7 @@ public class NotificationActivitiesImpl implements NotificationActivities {
             case SUCCEEDED -> "Your payment was successful";
             case FAILED -> "Your payment could not be completed";
             case EXPIRED -> "We could not confirm your payment";
+            case CANCELED -> "Your payment was canceled";
             case PENDING -> throw ApplicationFailure.newNonRetryableFailure("Payment still pending", "InvalidState");
         };
         String body = """

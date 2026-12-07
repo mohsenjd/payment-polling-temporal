@@ -6,9 +6,11 @@ public enum PspStatus {
     REQUIRES_ACTION,
     SUCCEEDED,
     DECLINED,
-    ERROR;
+    ERROR,
+    /** Canceled at our request before it settled. */
+    CANCELED;
 
     public boolean isFinal() {
-        return this == SUCCEEDED || this == DECLINED || this == ERROR;
+        return this == SUCCEEDED || this == DECLINED || this == ERROR || this == CANCELED;
     }
 }

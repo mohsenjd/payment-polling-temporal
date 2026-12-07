@@ -48,6 +48,15 @@ public class PspActivitiesImpl implements PspActivities {
     }
 
     @Override
+    public PspPaymentResponse cancelPayment(String pspReference) {
+        try {
+            return psp.cancelPayment(pspReference);
+        } catch (HttpClientErrorException.NotFound e) {
+            throw ApplicationFailure.newNonRetryableFailure("Provider does not know " + pspReference, UNKNOWN_PAYMENT);
+        }
+    }
+
+    @Override
     public PspPaymentResponse findByClientReference(String paymentId) {
         return psp.findByClientReference(UUID.fromString(paymentId)).orElse(null);
     }
