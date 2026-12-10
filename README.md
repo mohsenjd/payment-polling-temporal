@@ -95,6 +95,7 @@ and wires the database connection automatically:
 | Temporal (dev server) | `localhost:7233`, UI http://localhost:8233 |
 | Mailpit | SMTP `localhost:1025`, UI http://localhost:8025 |
 | Prometheus | http://localhost:9090 (scrapes the app, evaluates the alert rules) |
+| Grafana | http://localhost:3000 (the Payments dashboard; view without logging in; admin / `grafana-change-me`) |
 
 Containers keep running (and keep their data in named volumes) after the app stops.
 `docker compose down` stops them; `docker compose down -v` also wipes the data.
@@ -210,6 +211,26 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `PaymentsExpiring` | a payment expired without a final provider status in the last 15 min (reconciliation starts automatically) |
 | `PaymentNeedsReconciliation` | an expired payment needs a person: the provider settled it late, or still has no final status |
 | `ProviderErrorRateHigh` | more than 25 % of provider calls fail for 5 min |
+
+### Dashboard
+
+Grafana (http://localhost:3000) opens on the **Payments** dashboard, refreshed every 10 s. Each panel's ⓘ says
+what to look for. Top to bottom:
+
+- **Right now**: app up, pending payments, the oldest one, payments that need a person, open dead letters,
+  and the provider error rate, coloured at the same thresholds as the alerts.
+- **Payments**: created and finalized per minute by outcome, time to a final status (p50/p95/p99), and outcomes in
+  the selected time range.
+- **Provider**: calls per second by endpoint and status, average and slowest call time, and the bulk changes feed.
+- **Notifications**: email and webhook attempts (failures here are retries, not lost messages) and dead letters.
+- **Reconciliation**: outcomes, and expired payments waiting for a person.
+- **Temporal workers**: how long activities wait for a worker (saturation, or the provider rate limit), busy task
+  slots, and failures per activity type.
+
+The dashboard is provisioned from `ops/grafana/dashboards/payments.json`, with the Prometheus datasource from
+`ops/grafana/provisioning`. Edit the JSON, not the UI: Grafana reloads the file within 10 s and doesn't
+save UI edits, so the dashboard stays reviewed in git. `DeadLetterAndMetricsIntegrationTest` checks that
+every metric it queries is one the app exports, so renaming a metric can't silently empty a panel.
 
 ## Dead letters
 
@@ -328,8 +349,8 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
 - `NotificationReplayWorkflowTest`: a replay that succeeds closes the dead letter; one that gives up
   again keeps it open with the new error.
 - `DeadLetterAndMetricsIntegrationTest`: merchant down → dead letter → replay through the admin API →
-  delivered exactly once; manual resolve; and the Prometheus endpoint exposes the business,
-  HTTP client and Temporal SDK metrics.
+  delivered exactly once; manual resolve; the Prometheus endpoint exposes the business,
+  HTTP client and Temporal SDK metrics; and every metric the Grafana dashboard queries exists.
 
 Every Spring test runs on real Postgres 17 (same image as docker-compose), so the Flyway migrations
 and the Hibernate schema validation are exercised on every build.
@@ -373,7 +394,9 @@ and the Hibernate schema validation are exercised on every build.
 - Use realistic polling values, e.g. initial 10s, max 10m, timeout 24h–72h depending on the payment method.
 - Size the reconciliation window to how late your provider can settle (often days), and also reconcile against
   the provider's daily settlement report, which catches what status checks can't (e.g. later chargebacks).
-- Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty) and add a Grafana dashboard.
+- Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty), and link each alert to its dashboard panel.
+- Turn off Grafana's anonymous viewing and sign in through your identity provider; set the admin password from a secret.
+- Record provider call times as a histogram (`management.metrics.distribution.percentiles-histogram.http.client.requests`) to graph p95/p99 latency, not just the average and maximum.
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) and record who made each decision in the database, not just the log.
 - Refunds, for payments that already succeeded (a cancel only works before the provider settles).
 - Give merchants a way to create and rotate their own API keys (today: an `insert` by hand; a key can't be rotated without downtime because each merchant has exactly one). Rate-limit the API per merchant.

@@ -126,6 +126,52 @@ class DeadLetterAndMetricsIntegrationTest {
         });
     }
 
+    /**
+     * Every metric the Grafana dashboard queries must exist, or its panel silently shows "No data" after a rename.
+     * Metric names are what's left of each PromQL expression once label matchers, ranges, grouping clauses and
+     * function calls are removed.
+     */
+    @Test
+    void grafanaDashboardOnlyQueriesMetricsTheAppExports() throws Exception {
+        UUID id = create();
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(payments.findById(id).orElseThrow().getStatus()).isEqualTo(PaymentStatus.SUCCEEDED));
+
+        var dashboard = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(java.nio.file.Path.of("ops/grafana/dashboards/payments.json").toFile());
+        var queried = new java.util.TreeSet<String>();
+        for (var panel : dashboard.get("panels")) {
+            for (var target : panel.path("targets")) {
+                queried.addAll(metricNames(target.get("expr").asText()));
+            }
+        }
+        queried.remove("up"); // made by Prometheus for each scrape target, not exported by the app
+        // Created on their first failure; the dashboard shows "No data" until then, which reads correctly as none.
+        queried.removeAll(java.util.Set.of("temporal_activity_execution_failed_total", "temporal_workflow_task_execution_failed_total"));
+        assertThat(queried).as("metric names parsed from the dashboard").hasSizeGreaterThan(15);
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            String body = http.withBasicAuth("prometheus", "metrics-change-me").getForObject("/actuator/prometheus", String.class);
+            var exported = body.lines().filter(l -> !l.startsWith("#") && !l.isBlank())
+                    .map(l -> l.split("[{ ]", 2)[0]).collect(java.util.stream.Collectors.toSet());
+            assertThat(exported).as("metrics the app exports").containsAll(queried);
+        });
+    }
+
+    static java.util.Set<String> metricNames(String promql) {
+        String s = promql.replaceAll("\\{[^}]*}", " ")                               // label matchers
+                .replaceAll("\\[[^\\]]*]", " ")                                    // ranges, incl. [$__range]
+                .replaceAll("\\b(by|without|on|ignoring)\\s*\\([^)]*\\)", " "); // grouping labels
+        var names = new java.util.HashSet<String>();
+        var m = java.util.regex.Pattern.compile("\\b[a-zA-Z_:][a-zA-Z0-9_:]*+(?!\\s*\\()").matcher(s); // not a function
+        while (m.find()) {
+            if (!java.util.Set.of("and", "or", "unless", "bool", "offset").contains(m.group())) {
+                names.add(m.group());
+            }
+        }
+        return names;
+    }
+
     private UUID create() {
         var res = shop().postForEntity("/api/payments", Map.of("merchantId", "m_dl", "amount", new BigDecimal("30.00"),
                 "currency", "EUR", "customerEmail", "buyer@example.com"), Map.class);

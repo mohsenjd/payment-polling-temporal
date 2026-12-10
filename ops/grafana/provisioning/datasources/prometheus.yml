@@ -1,0 +1,12 @@
+# Loaded by Grafana at startup (docker-compose.yml mounts ops/grafana/provisioning).
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus          # the dashboard refers to it by this uid
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 5s       # Prometheus scrapes every 5s (ops/prometheus/prometheus.yml)

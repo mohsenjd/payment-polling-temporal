@@ -1,0 +1,11 @@
+# Every JSON file in ops/grafana/dashboards becomes a dashboard. Edit the files, not the UI: changes made in
+# Grafana are lost on restart (allowUiUpdates: false), so the dashboard stays reviewed and versioned in git.
+apiVersion: 1
+providers:
+  - name: payments
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 10   # picks up edits to the JSON without a restart
+    options:
+      path: /etc/grafana/dashboards
