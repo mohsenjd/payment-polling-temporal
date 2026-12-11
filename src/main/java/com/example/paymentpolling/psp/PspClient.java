@@ -50,6 +50,19 @@ public class PspClient {
         }
     }
 
+    /** Refunds (part of) a payment. Idempotent by {@code refundId}: a retry returns the same refund. */
+    public PspRefundResponse createRefund(String paymentReference, UUID refundId, BigDecimal amount, String currency) {
+        return http.post().uri("/payments/{ref}/refunds", paymentReference)
+                .header("Idempotency-Key", refundId.toString())
+                .body(Map.of("amount", amount, "currency", currency))
+                .retrieve()
+                .body(PspRefundResponse.class);
+    }
+
+    public PspRefundResponse getRefund(String reference) {
+        return http.get().uri("/refunds/{ref}", reference).retrieve().body(PspRefundResponse.class);
+    }
+
     public PspPaymentResponse getPayment(String reference) {
         return http.get().uri("/payments/{ref}", reference).retrieve().body(PspPaymentResponse.class);
     }

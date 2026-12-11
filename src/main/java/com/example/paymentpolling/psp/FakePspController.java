@@ -30,6 +30,9 @@ import org.springframework.web.bind.annotation.*;
  *       polling gave up (shows reconciliation of a late success); ending in <b>.97</b> is accepted and then
  *       "lost": status reads and lookups answer 404 (shows giving up on a reference the provider doesn't know).</li>
  *   <li>{@code GET /payments?clientReference=…} finds a payment by our id.</li>
+ *   <li>{@code POST /payments/{ref}/refunds} refunds (part of) a SUCCEEDED payment, never more than was paid (422);
+ *       idempotent by {@code Idempotency-Key}. A refund amount ending in <b>.13</b> FAILS; others succeed after
+ *       {@code demo.psp.fake-refund-settle-min/max}. {@code GET /refunds/{ref}} reads it.</li>
  *   <li>{@code POST /payments/{ref}/cancel} cancels a payment that hasn't settled; once it has, 409 with its final
  *       status (the cancel came too late).</li>
  *   <li>Amount over <b>10,000</b> is rejected at creation with 422 (shows a non-retryable rejection).</li>
@@ -57,13 +60,19 @@ public class FakePspController {
     private final Duration minSettle;
     private final Duration maxSettle;
     private final Duration lateSettle;
+    private final Duration minRefundSettle;
+    private final Duration maxRefundSettle;
 
     FakePspController(FakePspStore store,
                       @Value("${demo.psp.fake-error-rate:0.2}") double errorRate,
                       @Value("${demo.psp.fake-success-rate:0.85}") double successRate,
                       @Value("${demo.psp.fake-settle-min:5s}") Duration minSettle,
                       @Value("${demo.psp.fake-settle-max:45s}") Duration maxSettle,
-                      @Value("${demo.psp.fake-late-settle:4m}") Duration lateSettle) {
+                      @Value("${demo.psp.fake-late-settle:4m}") Duration lateSettle,
+                      @Value("${demo.psp.fake-refund-settle-min:3s}") Duration minRefundSettle,
+                      @Value("${demo.psp.fake-refund-settle-max:12s}") Duration maxRefundSettle) {
+        this.minRefundSettle = minRefundSettle;
+        this.maxRefundSettle = maxRefundSettle;
         this.store = store;
         this.lateSettle = lateSettle;
         this.errorRate = errorRate;
@@ -117,6 +126,63 @@ public class FakePspController {
                 .filter(p -> !p.lost())
                 .map(p -> ResponseEntity.ok(view(p)))
                 .orElse(ResponseEntity.notFound().build());
+    }
+
+    public record RefundCreateRequest(BigDecimal amount, String currency) {
+    }
+
+    @PostMapping("/payments/{reference}/refunds")
+    public ResponseEntity<?> refund(@RequestHeader("Idempotency-Key") String idempotencyKey, @PathVariable String reference,
+                                    @RequestBody RefundCreateRequest req) {
+        count("refund");
+        if (ThreadLocalRandom.current().nextDouble() < errorRate) {
+            log.info("[fake-psp] simulating 503 on refund of {}", reference);
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
+        var existing = store.refundByKey(idempotencyKey);
+        if (existing.isPresent()) {
+            return ResponseEntity.ok(refundView(existing.get())); // a retried request: the same refund
+        }
+        var payment = store.byReference(reference).filter(p -> !p.lost());
+        if (payment.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        FakePayment p = payment.get();
+        if (!p.settled(Instant.now()) || p.finalStatus() != PspStatus.SUCCEEDED) {
+            return ResponseEntity.unprocessableEntity().body("payment_not_refundable");
+        }
+        if (!p.currency().equals(req.currency())) {
+            return ResponseEntity.unprocessableEntity().body("currency_mismatch");
+        }
+        if (store.refundedTotal(reference).add(req.amount()).compareTo(p.amount()) > 0) {
+            return ResponseEntity.unprocessableEntity().body("amount_exceeds_refundable");
+        }
+        var rnd = ThreadLocalRandom.current();
+        boolean declined = req.amount().remainder(BigDecimal.ONE).movePointRight(2).intValue() == 13;
+        Instant settles = Instant.now().plusMillis(rnd.nextLong(minRefundSettle.toMillis(), maxRefundSettle.toMillis() + 1));
+        String ref = "re_" + Long.toHexString(rnd.nextLong() & Long.MAX_VALUE);
+        var refund = store.createRefundIfAbsent(idempotencyKey, new FakePspStore.FakeRefund(ref, reference, req.amount(),
+                req.currency(), Instant.now(), settles, declined ? PspRefundStatus.FAILED : PspRefundStatus.SUCCEEDED,
+                declined ? "refund_declined" : null));
+        log.info("[fake-psp] refund {} of {} {} for {}: will settle as {} at {}", refund.reference(), refund.amount(),
+                refund.currency(), reference, refund.finalStatus(), refund.settlesAt());
+        return ResponseEntity.ok(refundView(refund));
+    }
+
+    @GetMapping("/refunds/{reference}")
+    public ResponseEntity<PspRefundResponse> getRefund(@PathVariable String reference) {
+        count("refund-status");
+        if (ThreadLocalRandom.current().nextDouble() < errorRate) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
+        return store.refundByReference(reference).map(r -> ResponseEntity.ok(refundView(r)))
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    private static PspRefundResponse refundView(FakePspStore.FakeRefund r) {
+        PspRefundStatus status = r.status(Instant.now());
+        return new PspRefundResponse(r.reference(), r.paymentReference(), r.amount(), r.currency(), status,
+                status == PspRefundStatus.FAILED ? r.declineReason() : null);
     }
 
     @PostMapping("/payments/{reference}/cancel")

@@ -7,6 +7,8 @@ import com.example.paymentpolling.payment.PaymentRepository;
 import com.example.paymentpolling.payment.PaymentStatus;
 import com.example.paymentpolling.reconciliation.ReconciliationRepository;
 import com.example.paymentpolling.reconciliation.ReconciliationStatus;
+import com.example.paymentpolling.refund.RefundRepository;
+import com.example.paymentpolling.refund.RefundStatus;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -27,8 +29,19 @@ public class PaymentMetrics {
     private final MeterRegistry registry;
 
     public PaymentMetrics(MeterRegistry registry, PaymentRepository payments, DeadLetterRepository deadLetters,
-                          ReconciliationRepository reconciliations) {
+                          ReconciliationRepository reconciliations, RefundRepository refunds) {
         this.registry = registry;
+
+        Gauge.builder("refunds.pending", refunds, r -> r.countByStatus(RefundStatus.PENDING))
+                .description("Refunds sent to (or waiting to be sent to) the provider, not settled yet")
+                .register(registry);
+        Gauge.builder("refunds.pending.oldest.age", refunds, r -> {
+                    Instant oldest = r.oldestPendingCreatedAt();
+                    return oldest == null ? 0 : Duration.between(oldest, Instant.now()).toMillis() / 1000.0;
+                })
+                .baseUnit("seconds")
+                .description("Age of the oldest pending refund; refunds have no deadline, so this is what shows one is stuck")
+                .register(registry);
 
         Gauge.builder("reconciliations.needing.action", reconciliations, r -> r.countByStatus(ReconciliationStatus.NEEDS_ACTION))
                 .description("Expired payments the provider settled late, or still has no final status for: need a person")
@@ -78,6 +91,13 @@ public class PaymentMetrics {
                 registry.counter("reconciliation.outcomes", "outcome", status.name());
             }
         }
+        registry.counter("refunds.requested");
+        for (RefundStatus status : RefundStatus.values()) {
+            if (status.isFinal()) {
+                registry.counter("refunds.finalized", "status", status.name());
+                refundTimer(status); // so the dashboard's histogram query has series before the first refund settles
+            }
+        }
         registry.counter("psp.sync.pages");
         registry.counter("psp.sync.changes");
         registry.counter("psp.sync.signalled");
@@ -89,6 +109,23 @@ public class PaymentMetrics {
      */
     public void paymentCreated() {
         registry.counter("payments.accepted").increment();
+    }
+
+    public void refundRequested() {
+        registry.counter("refunds.requested").increment();
+    }
+
+    public void refundFinalized(RefundStatus status, Duration timeToFinal) {
+        registry.counter("refunds.finalized", "status", status.name()).increment();
+        refundTimer(status).record(timeToFinal);
+    }
+
+    private Timer refundTimer(RefundStatus status) {
+        return Timer.builder("refund.time.to.final")
+                .description("From refund request to the provider's final answer")
+                .tag("status", status.name())
+                .publishPercentileHistogram()
+                .register(registry);
     }
 
     public void paymentFinalized(PaymentStatus status, Duration timeToFinal) {

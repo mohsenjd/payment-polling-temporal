@@ -70,6 +70,18 @@ class NotificationReplayWorkflowTest {
         verify(deadLetters, never()).markReplayed(anyString());
     }
 
+    @Test
+    void replayOfARefundNotificationResendsTheRefundsNotThePayments() {
+        env.getWorkflowClient().newWorkflowStub(NotificationReplayWorkflow.class,
+                        WorkflowOptions.newBuilder().setWorkflowId(NotificationReplayWorkflow.workflowId("dl4"))
+                                .setTaskQueue(TaskQueues.PAYMENT_WORKFLOWS).build())
+                .replay(new ReplayInput("dl4", "p4", NotificationChannel.MERCHANT_WEBHOOK, POLICY, "r4"));
+
+        verify(notifications).notifyMerchantOfRefund("r4");
+        verify(notifications, never()).notifyMerchant(anyString());
+        verify(deadLetters).markReplayed("dl4");
+    }
+
     private void replay(String deadLetterId, String paymentId, NotificationChannel channel) {
         env.getWorkflowClient().newWorkflowStub(NotificationReplayWorkflow.class,
                         WorkflowOptions.newBuilder()

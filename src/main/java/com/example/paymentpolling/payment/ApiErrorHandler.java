@@ -39,6 +39,16 @@ class ApiErrorHandler {
                 e.getMessage() + ". Use a new key for a new payment.");
     }
 
+    @ExceptionHandler(com.example.paymentpolling.refund.RefundService.InvalidRefundException.class)
+    ProblemDetail invalidRefund(com.example.paymentpolling.refund.RefundService.InvalidRefundException e) {
+        return validationFailed(e.errors());
+    }
+
+    @ExceptionHandler(com.example.paymentpolling.refund.RefundService.IdempotencyKeyReusedException.class)
+    ProblemDetail refundKeyReused(com.example.paymentpolling.refund.RefundService.IdempotencyKeyReusedException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage() + ". Use a new key for a new refund.");
+    }
+
     /** Include the reason (e.g. why a 409), which Spring Boot's default error body leaves out. */
     /** A query parameter of the wrong type, e.g. ?status=PAID or ?limit=ten. */
     @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)

@@ -50,7 +50,7 @@ public class DeadLetterService {
                         .build());
         try {
             WorkflowClient.start(wf::replay, new ReplayInput(id.toString(), dl.getPaymentId().toString(), dl.getChannel(),
-                    notifications.toPolicy()));
+                    notifications.toPolicy(), dl.getRefundId() == null ? null : dl.getRefundId().toString()));
         } catch (WorkflowExecutionAlreadyStarted e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A replay of this dead letter is already running");
         }

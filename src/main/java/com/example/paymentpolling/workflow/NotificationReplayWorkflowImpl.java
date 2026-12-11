@@ -20,7 +20,13 @@ public class NotificationReplayWorkflowImpl implements NotificationReplayWorkflo
     public void replay(ReplayInput in) {
         NotificationActivities notifications = Notifications.stub(in.policy());
         try {
-            if (in.channel() == NotificationChannel.CUSTOMER_EMAIL) {
+            if (in.refundId() != null) {
+                if (in.channel() == NotificationChannel.CUSTOMER_EMAIL) {
+                    notifications.sendRefundEmail(in.refundId());
+                } else {
+                    notifications.notifyMerchantOfRefund(in.refundId());
+                }
+            } else if (in.channel() == NotificationChannel.CUSTOMER_EMAIL) {
                 notifications.sendCustomerEmail(in.paymentId());
             } else {
                 notifications.notifyMerchant(in.paymentId()); // same event id as before: merchant de-duplicates

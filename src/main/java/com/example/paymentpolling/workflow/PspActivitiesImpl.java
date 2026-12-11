@@ -2,6 +2,7 @@ package com.example.paymentpolling.workflow;
 
 import com.example.paymentpolling.psp.PspClient;
 import com.example.paymentpolling.psp.PspPaymentResponse;
+import com.example.paymentpolling.psp.PspRefundResponse;
 import io.temporal.failure.ApplicationFailure;
 import io.temporal.spring.boot.ActivityImpl;
 import java.math.BigDecimal;
@@ -53,6 +54,27 @@ public class PspActivitiesImpl implements PspActivities {
             return psp.cancelPayment(pspReference);
         } catch (HttpClientErrorException.NotFound e) {
             throw ApplicationFailure.newNonRetryableFailure("Provider does not know " + pspReference, UNKNOWN_PAYMENT);
+        }
+    }
+
+    @Override
+    public PspRefundResponse createRefund(String paymentPspReference, String refundId, BigDecimal amount, String currency) {
+        try {
+            return psp.createRefund(paymentPspReference, UUID.fromString(refundId), amount, currency);
+        } catch (HttpClientErrorException e) {
+            if (e.getStatusCode() == HttpStatus.TOO_MANY_REQUESTS || e.getStatusCode() == HttpStatus.REQUEST_TIMEOUT) {
+                throw e;
+            }
+            throw ApplicationFailure.newNonRetryableFailure(rejectionReason(e), REJECTED);
+        }
+    }
+
+    @Override
+    public PspRefundResponse fetchRefund(String pspRefundReference) {
+        try {
+            return psp.getRefund(pspRefundReference);
+        } catch (HttpClientErrorException.NotFound e) {
+            throw ApplicationFailure.newNonRetryableFailure("Provider does not know refund " + pspRefundReference, UNKNOWN_PAYMENT);
         }
     }
 

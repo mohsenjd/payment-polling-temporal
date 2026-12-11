@@ -62,6 +62,11 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     long countByStatus(PaymentStatus status);
 
+    /** Locks the row until the transaction ends: refunds check and record the amount left under this lock. */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Payment p where p.id = :id")
+    Optional<Payment> findByIdForUpdate(@Param("id") UUID id);
+
     /**
      * One page of a merchant's payments, newest first, strictly after the cursor position {@code (afterCreatedAt,
      * afterId)} (both null for the first page). Keyset paging: stable while new payments arrive, and served by

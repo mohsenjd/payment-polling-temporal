@@ -248,8 +248,15 @@ function processingScreen() {
 }
 function finalScreen() {
   const s = st.status, late = st.rec === 'ACCEPTED';
-  if (s === 'SUCCEEDED') screen(`<div class="badge ok">✓</div><div class="big">${late?'Good news: your payment went through':'Payment successful'}</div>
-    <p class="muted">${late?'Your bank confirmed it after all. Your order is on its way.':'Thank you! Your order is confirmed.'}</p>${again}`);
+  const r = st.refund;
+  if (s === 'SUCCEEDED' && r) screen(r.status === 'SUCCEEDED'
+      ? `<div class="badge ok">↩</div><div class="big">Refunded</div><p class="muted">${esc(money(st.scenario))} is on its way back to your card.</p>${again}`
+      : r.status === 'FAILED'
+      ? `<div class="badge bad">✕</div><div class="big">Refund failed</div><p class="muted">The shop will contact you. You were not refunded yet.</p>${again}`
+      : `<div class="spinner" aria-hidden="true"></div><div class="big">Refund requested</div><p class="muted">Waiting for your bank to confirm the refund…</p>`);
+  else if (s === 'SUCCEEDED') screen(`<div class="badge ok">✓</div><div class="big">${late?'Good news: your payment went through':'Payment successful'}</div>
+    <p class="muted">${late?'Your bank confirmed it after all. Your order is on its way.':'Thank you! Your order is confirmed.'}</p>
+    ${st.follow ? '' : '<div class="row"><button onclick="window.__demoRefund()">Refund</button></div>'}${again}`);
   else if (s === 'FAILED') screen(`<div class="badge bad">✕</div><div class="big">Payment could not be completed</div>
     <p class="muted">${esc(friendlyReason(st.reason))} You have not been charged.</p>${again}`);
   else if (s === 'EXPIRED') screen(`<div class="badge warn">?</div><div class="big">We could not confirm your payment</div>
@@ -310,12 +317,14 @@ async function tick() {
   try {
     const p = await (await fetch(`/api/payments/${st.id}`, {headers: readAuth()})).json();
     onPayment(p);
+    if (st.refund) await checkRefund(); // first, so the log shows the outcome before the notifications it caused
     await Promise.all([checkHooks(), checkMail(), (st.status === 'EXPIRED' || st.rec) ? checkRec() : null]);
     statusLine();
     if (st.status === 'PENDING') processingScreen();
     const settled = st.status !== 'PENDING' && st.hooks.size > 0 && st.mails.size > 0;
     const recClosed = st.status !== 'EXPIRED' || ['CONFIRMED_UNPAID','NOT_AT_PROVIDER','ACCEPTED','RESOLVED'].includes(st.rec);
-    if (settled && recClosed && st.rec !== 'ACCEPTED' || (st.rec === 'ACCEPTED' && st.mails.size >= 2 && st.hooks.size >= 2)) {
+    const refundDone = !st.refund || (st.refund.status !== 'PENDING' && st.mails.size >= 2 && st.hooks.size >= 2);
+    if (refundDone && (settled && recClosed && st.rec !== 'ACCEPTED' || (st.rec === 'ACCEPTED' && st.mails.size >= 2 && st.hooks.size >= 2))) {
       if (!st.done) { st.done = true; log('workflow','System','Nothing left to do for this payment', 'Every workflow involved has finished. Its full history (every poll, retry, timer and signal) stays in the Temporal UI.'); light([],[]); }
       stop();
     }
@@ -393,8 +402,25 @@ async function checkHooks() {
   for (const h of list.filter(h => h.paymentId === st.id)) {
     if (st.hooks.has(h.eventId)) continue;
     st.hooks.add(h.eventId);
+    if (h.refundId) { log('notify','Merchant',`Merchant's server received ${h.type}`, 'Its own event id (refund id + status), so it never collides with the payment\'s webhook. Same signing, retries and dead letters.', `POST /fake-merchant/webhook  event ${h.eventId}`); light(['hook'], ['wf-hook']); continue; }
     log('notify','Merchant',`Merchant's server received ${h.type}`, 'Signed with this merchant\'s own secret and a timestamp: the merchant checked it came from us and rejects anything older than 5 minutes, so a captured copy can\'t be replayed. The demo merchant fails 40% of deliveries on purpose; Temporal retried until it got through, and the stable event id lets the merchant drop duplicates.', `POST ${'/fake-merchant/webhook'}  event ${h.eventId}`);
     light(['hook'], ['wf-hook']);
+  }
+}
+async function checkRefund() {
+  const r = await (await fetch(`/api/payments/${st.id}/refunds/${st.refund.id}`, {headers: readAuth()})).json();
+  if (r.pspReference && !st.refund.ref) {
+    st.refund.ref = r.pspReference;
+    log('provider','Provider','Refund sent to the provider', 'The refund\'s own workflow sent it with the refund id as idempotency key, so a retry after a lost answer can\'t refund twice. The provider checks it too: never more than was paid.', `POST /payments/${st.ref}/refunds → ${r.pspReference}`);
+    light(['wf','psp'], ['wf-psp']);
+  }
+  if (r.status !== st.refund.status) {
+    st.refund.status = r.status;
+    log('workflow','Workflow', r.status === 'SUCCEEDED' ? 'Provider settled the refund: SUCCEEDED' : `Refund ${r.status}${r.failureReason ? ': ' + r.failureReason : ''}`,
+      'Polled until the provider answered, with no deadline: an unanswered refund is never guessed at (RefundTakingLong alerts instead). Saved once, then the customer is emailed and the merchant gets a refund webhook, with the same retries and dead letters as payments.',
+      `GET /refunds/${r.pspReference || '…'} → ${r.status}`);
+    light(['wf','db'], ['wf-db']);
+    finalScreen();
   }
 }
 async function checkMail() {
@@ -474,6 +500,22 @@ $('checknow').onclick = async () => {
   light(['api','wf'], ['api-wf']);
 };
 $('pay').onclick = pay;
+window.__demoRefund = async () => {
+  if (!st.id || st.refund) return;
+  log('customer','Shop','Refunded the order in full', 'The shop\'s server asks our API for a refund. No amount means everything left; a partial one would send "amount". The payment row is locked while what\'s left is checked, so two refunds at once can\'t refund more than was paid.', '');
+  const res = await fetch(`/api/payments/${st.id}/refunds`, {method:'POST',
+    headers: {...readAuth(), 'Content-Type':'application/json', 'Idempotency-Key': 'refund-' + st.id},
+    body: JSON.stringify({reason: 'Refunded from the demo shop'})});
+  const b = await res.json().catch(() => ({}));
+  log('api','API', res.status === 201 ? `201 Created: refund ${b.id} PENDING` : `refund answered ${res.status}`,
+    res.status === 201 ? 'Saved as PENDING, and a workflow refund-<id> started for it. The payment stays SUCCEEDED: it was paid.' : (b.detail || ''),
+    `POST /api/payments/…/refunds → ${res.status}`);
+  light(['api','wf'], ['api-wf']);
+  if (res.status !== 201) return;
+  st.refund = {id: b.id, status: 'PENDING'}; st.done = false; finalScreen();
+  $('wflink').href = `${TEMPORAL}/namespaces/default/workflows/refund-${b.id}`;
+  if (!timer) timer = setInterval(tick, 1000);
+};
 window.__demoCancel = async () => {
   if (!st.id || st.cancelAsked) return;
   st.cancelAsked = true; processingScreen();

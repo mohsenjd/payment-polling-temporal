@@ -35,6 +35,13 @@ public class PaymentController {
         }
     }
 
+    /** Null (no key) is fine; anything else must be 1 to 255 visible ASCII characters. */
+    public static void requireValidIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey != null && !KEY_FORMAT.matcher(idempotencyKey).matches()) {
+            throw new InvalidIdempotencyKeyException();
+        }
+    }
+
     /**
      * With an {@code Idempotency-Key} header, retrying the same request returns the same payment
      * (201 again, plus {@code Idempotent-Replayed: true}) instead of creating a second one. The key is
@@ -44,9 +51,7 @@ public class PaymentController {
     public ResponseEntity<PaymentView> create(@Valid @RequestBody CreatePaymentRequest request,
                                               @RequestHeader(value = IDEMPOTENCY_KEY, required = false) String idempotencyKey,
                                               Authentication caller) {
-        if (idempotencyKey != null && !KEY_FORMAT.matcher(idempotencyKey).matches()) {
-            throw new InvalidIdempotencyKeyException();
-        }
+        requireValidIdempotencyKey(idempotencyKey);
         String merchantId = caller.getName(); // only merchants reach this (SecurityConfig)
         if (request.merchantId() != null && !request.merchantId().isBlank() && !request.merchantId().equals(merchantId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "merchantId does not match your API key");
@@ -96,11 +101,11 @@ public class PaymentController {
 
     /** Ops see every payment; a merchant only its own. Someone else's payment is a 404, so its existence doesn't leak. */
     private boolean mayAccess(Authentication caller, String merchantId) {
-        return isOps(caller) || caller.getName().equals(merchantId);
+        return Callers.mayAccess(caller, merchantId);
     }
 
     private static boolean isOps(Authentication caller) {
-        return caller.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_OPS"));
+        return Callers.isOps(caller);
     }
 
     /** Answer to check-now and cancel: the payment's status when we answered, and what happens next. */
@@ -131,7 +136,7 @@ public class PaymentController {
         if (service.merchantOf(id).filter(m -> mayAccess(caller, m)).isEmpty()) {
             return ResponseEntity.notFound().build();
         }
-        String requestedBy = (isOps(caller) ? "ops user " : "merchant ") + caller.getName();
+        String requestedBy = Callers.describe(caller);
         var result = service.cancel(id, requestedBy);
         if (result.outcome() == PaymentService.SignalResult.Outcome.SIGNALLED) {
             audit.info("{} asked to cancel payment {}", requestedBy, id);

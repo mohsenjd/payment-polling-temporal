@@ -28,9 +28,11 @@ public class NotificationActivitiesImpl implements NotificationActivities {
     private final EmailSender email;
     private final MerchantWebhookSender webhook;
     private final PaymentMetrics metrics;
+    private final com.example.paymentpolling.refund.RefundRepository refunds;
 
     public NotificationActivitiesImpl(PaymentRepository payments, EmailSender email, MerchantWebhookSender webhook,
-                                      PaymentMetrics metrics) {
+                                      PaymentMetrics metrics, com.example.paymentpolling.refund.RefundRepository refunds) {
+        this.refunds = refunds;
         this.payments = payments;
         this.email = email;
         this.webhook = webhook;
@@ -73,6 +75,49 @@ public class NotificationActivitiesImpl implements NotificationActivities {
                 throw ApplicationFailure.newNonRetryableFailure(e.getMessage(), UNSAFE_CALLBACK_URL);
             }
         });
+    }
+
+    @Override
+    public void sendRefundEmail(String refundId) {
+        var r = loadRefund(refundId);
+        Payment p = load(r.getPaymentId().toString());
+        String amount = r.getAmount().toPlainString() + " " + r.getCurrency();
+        String subject = switch (r.getStatus()) {
+            case SUCCEEDED -> "Your refund of " + amount + " is on its way";
+            case FAILED -> "We could not process your refund";
+            case PENDING -> throw ApplicationFailure.newNonRetryableFailure("Refund still pending", "InvalidState");
+        };
+        String body = """
+                Refund %s of payment %s
+                Amount: %s
+                Status: %s%s%s
+                """.formatted(r.getId(), p.getId(), amount, r.getStatus(),
+                r.getReason() == null ? "" : "\nNote from the shop: " + r.getReason(),
+                r.getFailureReason() == null ? "" : "\nReason: " + r.getFailureReason());
+        attempt(NotificationChannel.CUSTOMER_EMAIL, () -> email.send(p.getCustomerEmail(), subject, body));
+    }
+
+    @Override
+    public void notifyMerchantOfRefund(String refundId) {
+        var r = loadRefund(refundId);
+        Payment p = load(r.getPaymentId().toString());
+        var event = new MerchantNotification(r.getId() + ":" + r.getStatus(), "refund." + r.getStatus().name().toLowerCase(),
+                p.getId(), p.getMerchantId(), r.getAmount(), r.getCurrency(), r.getStatus().name(), r.getFailureReason(),
+                r.getFinalizedAt(), r.getId());
+        log.info("Notifying merchant {} about {} (attempt {})", p.getMerchantId(), event.eventId(),
+                Activity.getExecutionContext().getInfo().getAttempt());
+        attempt(NotificationChannel.MERCHANT_WEBHOOK, () -> {
+            try {
+                webhook.send(p.getMerchantCallbackUrl(), event);
+            } catch (CallbackUrlPolicy.UnsafeCallbackUrlException e) {
+                throw ApplicationFailure.newNonRetryableFailure(e.getMessage(), UNSAFE_CALLBACK_URL);
+            }
+        });
+    }
+
+    private com.example.paymentpolling.refund.Refund loadRefund(String refundId) {
+        return refunds.findById(UUID.fromString(refundId))
+                .orElseThrow(() -> ApplicationFailure.newNonRetryableFailure("No refund " + refundId, "NotFound"));
     }
 
     private void attempt(NotificationChannel channel, Runnable send) {

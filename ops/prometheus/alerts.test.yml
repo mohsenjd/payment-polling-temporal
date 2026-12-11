@@ -59,6 +59,28 @@ tests:
               summary: Oldest pending payment is 22m 0s old
               description: "Workflows are not finalizing payments: check Temporal, workers and PendingPaymentStarter logs."
 
+  - name: a refund pending over 30 minutes warns, a young one doesn't
+    interval: 1m
+    input_series:
+      - series: 'refunds_pending_oldest_age_seconds'
+        values: '0 60 120 0+60x60'   # a refund settles after 2 min; the next one never does
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RefundTakingLong
+        exp_alerts: []
+      - eval_time: 33m          # 1800 s old at 33m: over the limit, but not for 5m yet
+        alertname: RefundTakingLong
+        exp_alerts: []
+      - eval_time: 40m          # over 1800 s since 34m, for 5m
+        alertname: RefundTakingLong
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: Oldest pending refund is 37m 0s old
+              description: >-
+                The customer is still waiting for their money. Look the refund up in the Temporal UI (refund-<id>):
+                is the provider answering? List: GET /api/payments/{paymentId}/refunds.
+
   - name: expired payments warn, other outcomes don't
     interval: 1m
     input_series:

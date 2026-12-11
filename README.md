@@ -14,6 +14,10 @@ For each payment the workflow:
 5. **Expires** the payment if the provider has not settled it before the deadline (3 minutes in the demo).
 6. **Cancels** it at the provider if the merchant asks while it's still pending (a signal), unless it already settled.
 
+Refunds of a succeeded payment get a workflow of their own, `refund-<refundId>`: send to the provider, poll until it
+settles, record it, email the customer and send the merchant `refund.succeeded` / `refund.failed`. See
+[Refunds](#refunds).
+
 ```
   POST /api/payments
         │  save PENDING, start workflow "payment-<id>" (3s deadline)
@@ -129,6 +133,8 @@ Create payments. The fake provider decides the outcome from the cents:
 | over `10000` | rejected at creation (422) → payment `FAILED`, no polling |
 | anything else | 85% SUCCEEDED, 15% DECLINED, after 5–45 s |
 
+Refunds settle after 3–12 s; a refund amount ending in `.13` fails (`refund_declined`).
+
 ```bash
 KEY='Authorization: Bearer demo-key-m_123'               # demo merchant m_123's API key, see Access
 curl -s -X POST localhost:8080/api/payments -H "$KEY" -H 'Content-Type: application/json' \
@@ -137,6 +143,9 @@ curl -s -X POST localhost:8080/api/payments -H "$KEY" -H 'Content-Type: applicat
 curl -s -H "$KEY" localhost:8080/api/payments/<id>         # status + live progress while the workflow runs
 curl -s -H "$KEY" -X POST localhost:8080/api/payments/<id>/check-now   # signal: poll right now
 curl -s -H "$KEY" -X POST localhost:8080/api/payments/<id>/cancel      # signal: cancel at the provider (202; GET for the outcome)
+curl -s -H "$KEY" -X POST localhost:8080/api/payments/<id>/refunds -H 'Content-Type: application/json' \
+  -d '{"amount":10.00,"reason":"returned item"}'                      # refund (omit amount: everything left)
+curl -s -H "$KEY" localhost:8080/api/payments/<id>/refunds              # refunds, and what's left to refund
 curl -s -H "$KEY" 'localhost:8080/api/payments?status=PENDING&limit=20'  # your payments, newest first
 curl -s localhost:8080/fake-merchant/webhook             # webhooks the merchant accepted
 ```
@@ -169,7 +178,7 @@ To add a merchant: generate a long random key, give it to the merchant once, and
 `insert into merchants (id, name, api_key_hash) values ('m_x', 'X', '<printf %s KEY | shasum -a 256>')`.
 
 **Ops** use HTTP Basic on `/api/admin/**` and `/actuator/**`, and may also read any payment, call check-now and
-cancel (support; cancels are logged to `audit`), but not create payments. Accounts come from `demo.security`:
+cancel or refund it (support; cancels and refunds are logged to `audit`), but not create payments. Accounts come from `demo.security`:
 
 | Account | Demo password | May use |
 |---|---|---|
@@ -191,6 +200,7 @@ scrapes them every 5 s:
 | `payments_accepted_total`, `payments_finalized_total{status}` | Throughput and outcome mix (SUCCEEDED / FAILED / EXPIRED / CANCELED) |
 | `payment_time_to_final_seconds{status}` (histogram) | How long customers wait for a result; p50/p95/p99 |
 | `payments_pending`, `payments_pending_oldest_age_seconds` | Backlog, and whether tracking is stuck |
+| `refunds_requested_total`, `refunds_finalized_total{status}`, `refund_time_to_final_seconds`, `refunds_pending`, `refunds_pending_oldest_age_seconds` | Refunds asked for, how they ended and how long they took; whether one is stuck |
 | `notifications_attempts_total{channel,outcome}` | Email and webhook delivery attempts, including failed ones that will be retried |
 | `dead_letters_open{channel}`, `dead_letters_recorded_total`, `dead_letters_replays_total{outcome}` | Notifications that gave up, and what happened to them |
 | `psp_sync_pages_total`, `psp_sync_changes_total`, `psp_sync_signalled_total` | Bulk-mode feed activity |
@@ -211,6 +221,7 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `PaymentsExpiring` | a payment expired without a final provider status in the last 15 min (reconciliation starts automatically) |
 | `PaymentNeedsReconciliation` | an expired payment needs a person: the provider settled it late, or still has no final status |
 | `ProviderErrorRateHigh` | more than 25 % of provider calls fail for 5 min |
+| `RefundTakingLong` | the oldest pending refund is older than 30 min (refunds have no deadline; set this to your provider's) |
 
 ### Dashboard
 
@@ -219,6 +230,7 @@ what to look for. Top to bottom:
 
 - **Right now**: app up, pending payments, the oldest one, payments that need a person, open dead letters,
   and the provider error rate, coloured at the same thresholds as the alerts.
+- **Refunds**: requested and settled per minute, pending refunds and the oldest one, and time to settle.
 - **Payments**: created and finalized per minute by outcome, time to a final status (p50/p95/p99), and outcomes in
   the selected time range.
 - **Provider**: calls per second by endpoint and status, average and slowest call time, and the bulk changes feed.
@@ -299,6 +311,42 @@ curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/reconciliations/<p
   `<paymentId>:SUCCEEDED`, distinct from the earlier `:EXPIRED` one), with the usual retries and dead letters.
 - **resolve** (note required): closes it, e.g. after refunding or cancelling at the provider. The payment stays `EXPIRED`.
 
+A late success the customer doesn't want (they already paid again): accept it, then refund it through the API (see
+[Refunds](#refunds)). The customer is told it went through, then that the money is on its way back.
+
+## Refunds
+
+Only a `SUCCEEDED` payment can be refunded, in full or in parts, never more in total than was paid:
+
+```bash
+KEY='Authorization: Bearer demo-key-m_123'
+curl -s -H "$KEY" -X POST localhost:8080/api/payments/<id>/refunds -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: refund-1' -d '{"amount":10.00,"reason":"returned item"}'   # 201, status PENDING
+curl -s -H "$KEY" localhost:8080/api/payments/<id>/refunds/<refundId>             # PENDING → SUCCEEDED / FAILED
+curl -s -H "$KEY" localhost:8080/api/payments/<id>/refunds   # all of them: refunded, pending, refundable
+```
+
+| Answer | When |
+|---|---|
+| `201` PENDING | accepted; its workflow sends it and polls the provider (refund id = the provider's idempotency key). Without `amount`, refunds everything left. |
+| `201` + `Idempotent-Replayed: true` | same `Idempotency-Key` and request on this payment: the same refund, not a second one. Same key, different request: `422`. |
+| `409` | the payment isn't `SUCCEEDED`, or nothing is left to refund |
+| `422` | more than what's left: `At most 7.50 EUR can still be refunded (paid 30.00, refunded or pending 22.50)` |
+| `400` | amount not above 0, or more decimals than the currency has |
+| `404` | unknown payment, or another merchant's |
+
+What's left = paid − refunded − pending. A `FAILED` refund moved no money, so its amount can be refunded again.
+The check and the insert happen with the payment row locked (`SELECT … FOR UPDATE`), so concurrent refunds can't
+together refund more than was paid; the provider enforces the same limit on its side. The payment stays
+`SUCCEEDED`: it was paid. Merchants refund their own payments, ops any; every refund is logged to `audit` with who asked.
+
+The refund workflow has no deadline, unlike payment polling: nobody is waiting at a checkout, and an unanswered
+refund must not be guessed at. Sending retries through provider outages; a refusal (e.g. over the limit) is
+`FAILED` with the provider's reason. `RefundTakingLong` alerts when one stays pending too long. Notifications
+reuse the payment's channels, retries and dead letters; a dead letter records which refund it was about, and a
+replay re-sends the refund's event (`<refundId>:SUCCEEDED`), not the payment's. `PendingRefundStarter` starts
+workflows that couldn't be started when the refund was saved, like `PendingPaymentStarter` does for payments.
+
 `ExpiredPaymentReconciler` starts the workflows every 30 s for expired payments that have none yet,
 including ones that expired before this feature existed. That needs no change to the long-running
 tracking workflow. Try it with an amount ending in `.98`: it expires after 3 min, settles at 4 min,
@@ -347,10 +395,18 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
 - `ReconciliationIntegrationTest`: `.98` expires, settles late, is flagged, accepted → `SUCCEEDED` and the merchant
   gets both events; `.99` is flagged, refused for accept with a reason, resolved with a note.
 - `NotificationReplayWorkflowTest`: a replay that succeeds closes the dead letter; one that gives up
-  again keeps it open with the new error.
+  again keeps it open with the new error; a refund's dead letter re-sends the refund's event.
+- `RefundWorkflowTest`: send, record the reference, poll until settled, notify; a provider failure or refusal is
+  `FAILED` with its reason; outages are retried; no deadline (it outlasts the payment timeout); a webhook that
+  gives up is dead-lettered with its refund.
+- `RefundIntegrationTest`: full and partial refunds over HTTP with email and webhook; never more than was paid,
+  also with 8 concurrent requests (fails without the row lock); idempotent retries; a failed refund frees its
+  amount; only succeeded payments; validation; another merchant gets 404, support may refund; the provider
+  enforces the limit too.
 - `DeadLetterAndMetricsIntegrationTest`: merchant down → dead letter → replay through the admin API →
-  delivered exactly once; manual resolve; the Prometheus endpoint exposes the business,
-  HTTP client and Temporal SDK metrics; and every metric the Grafana dashboard queries exists.
+  delivered exactly once; a refund's webhook dead-lettered with its refund and replayed as `refund.succeeded`;
+  manual resolve; the Prometheus endpoint exposes the business, HTTP client and Temporal SDK metrics; and every
+  metric the Grafana dashboard queries exists.
 
 Every Spring test runs on real Postgres 17 (same image as docker-compose), so the Flyway migrations
 and the Hibernate schema validation are exercised on every build.
@@ -398,7 +454,7 @@ and the Hibernate schema validation are exercised on every build.
 - Turn off Grafana's anonymous viewing and sign in through your identity provider; set the admin password from a secret.
 - Record provider call times as a histogram (`management.metrics.distribution.percentiles-histogram.http.client.requests`) to graph p95/p99 latency, not just the average and maximum.
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) and record who made each decision in the database, not just the log.
-- Refunds, for payments that already succeeded (a cancel only works before the provider settles).
+- Refund a late success straight from its reconciliation (today: accept, then refund), and resolve it when the refund settles.
 - Give merchants a way to create and rotate their own API keys (today: an `insert` by hand; a key can't be rotated without downtime because each merchant has exactly one). Rate-limit the API per merchant.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start.
 - Raise `unknown-reference-limit` if your provider's reads can lag right after a create (a fresh reference may 404 briefly).

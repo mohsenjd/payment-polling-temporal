@@ -8,7 +8,13 @@ import io.temporal.workflow.WorkflowMethod;
 @WorkflowInterface
 public interface NotificationReplayWorkflow {
 
-    record ReplayInput(String deadLetterId, String paymentId, NotificationChannel channel, NotificationPolicy policy) {
+    /** @param refundId set if the notification was about a refund; null (also in older inputs) for the payment's own */
+    record ReplayInput(String deadLetterId, String paymentId, NotificationChannel channel, NotificationPolicy policy,
+                       String refundId) {
+
+        public ReplayInput(String deadLetterId, String paymentId, NotificationChannel channel, NotificationPolicy policy) {
+            this(deadLetterId, paymentId, channel, policy, null);
+        }
     }
 
     static String workflowId(String deadLetterId) {

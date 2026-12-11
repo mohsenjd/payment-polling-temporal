@@ -70,6 +70,57 @@ class FakePspStore {
                 .update() == 1;
     }
 
+    record FakeRefund(String reference, String paymentReference, BigDecimal amount, String currency, Instant createdAt,
+                      Instant settlesAt, PspRefundStatus finalStatus, String declineReason) {
+
+        PspRefundStatus status(Instant now) {
+            return now.isBefore(settlesAt) ? PspRefundStatus.PENDING : finalStatus;
+        }
+    }
+
+    private static final String REFUND_COLUMNS =
+            "reference, payment_reference, amount, currency, created_at, settles_at, final_status, decline_reason";
+
+    /** Stores {@code candidate} unless a refund with this idempotency key exists; returns whichever is stored. */
+    FakeRefund createRefundIfAbsent(String idempotencyKey, FakeRefund candidate) {
+        jdbc.sql("insert into fake_psp_refunds (" + REFUND_COLUMNS + ", idempotency_key) "
+                        + "values (:ref, :payment, :amount, :currency, :created, :settles, :status, :reason, :key) "
+                        + "on conflict (idempotency_key) do nothing")
+                .param("ref", candidate.reference())
+                .param("payment", candidate.paymentReference())
+                .param("amount", candidate.amount())
+                .param("currency", candidate.currency())
+                .param("created", Timestamp.from(candidate.createdAt()))
+                .param("settles", Timestamp.from(candidate.settlesAt()))
+                .param("status", candidate.finalStatus().name())
+                .param("reason", candidate.declineReason())
+                .param("key", idempotencyKey)
+                .update();
+        return refundByKey(idempotencyKey).orElseThrow();
+    }
+
+    Optional<FakeRefund> refundByKey(String idempotencyKey) {
+        return jdbc.sql("select " + REFUND_COLUMNS + " from fake_psp_refunds where idempotency_key = ?")
+                .param(idempotencyKey).query(FakePspStore::mapRefund).optional();
+    }
+
+    Optional<FakeRefund> refundByReference(String reference) {
+        return jdbc.sql("select " + REFUND_COLUMNS + " from fake_psp_refunds where reference = ?")
+                .param(reference).query(FakePspStore::mapRefund).optional();
+    }
+
+    /** What a payment's refunds add up to, failed ones excluded (no money moved). */
+    BigDecimal refundedTotal(String paymentReference) {
+        return jdbc.sql("select coalesce(sum(amount), 0) from fake_psp_refunds where payment_reference = ? and final_status <> 'FAILED'")
+                .param(paymentReference).query(BigDecimal.class).single();
+    }
+
+    private static FakeRefund mapRefund(ResultSet rs, int row) throws SQLException {
+        return new FakeRefund(rs.getString("reference"), rs.getString("payment_reference"), rs.getBigDecimal("amount"),
+                rs.getString("currency"), rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("settles_at").toInstant(),
+                PspRefundStatus.valueOf(rs.getString("final_status")), rs.getString("decline_reason"));
+    }
+
     Optional<FakePayment> byReference(String reference) {
         return jdbc.sql("select " + COLUMNS + " from fake_psp_payments where reference = ?")
                 .param(reference).query(FakePspStore::map).optional();

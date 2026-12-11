@@ -34,6 +34,8 @@ demo:
   psp:
     base-url: http://localhost:${server.port}/fake-psp
     fake-error-rate: 0.2       # share of status polls that get a 503
+    fake-refund-settle-min: 3s # refunds settle after a random 3-12 s; a refund amount ending in .13 fails
+    fake-refund-settle-max: 12s
   merchant:
     webhook-secret: change-me  # signs webhooks for merchants without their own entry below
     webhook-secrets:           # per merchant, newest first; during a rotation every listed secret signs

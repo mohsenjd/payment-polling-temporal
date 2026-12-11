@@ -64,7 +64,7 @@ class DeadLetterAndMetricsIntegrationTest {
         UUID paymentId = create();
 
         DeadLetter dl = await().atMost(Duration.ofSeconds(60)).until(() -> deadLetters
-                .findByPaymentIdAndChannelAndStatus(paymentId, NotificationChannel.MERCHANT_WEBHOOK, DeadLetterStatus.OPEN)
+                .findByPaymentIdAndChannelAndRefundIdIsNullAndStatus(paymentId, NotificationChannel.MERCHANT_WEBHOOK, DeadLetterStatus.OPEN)
                 .orElse(null), java.util.Objects::nonNull);
         assertThat(payments.findById(paymentId).orElseThrow().getStatus()).isEqualTo(PaymentStatus.SUCCEEDED);
         assertThat(dl.getLastError()).contains("503");
@@ -87,11 +87,39 @@ class DeadLetterAndMetricsIntegrationTest {
     }
 
     @Test
+    void refundWebhookThatGivesUpIsDeadLetteredWithItsRefundAndReplayedAsARefundEvent() {
+        UUID paymentId = create();
+        await().atMost(Duration.ofSeconds(30)).until(() ->
+                merchant.list().stream().anyMatch(e -> e.eventId().equals(paymentId + ":SUCCEEDED")));
+
+        merchant.outage(true);
+        var res = shop().postForEntity("/api/payments/" + paymentId + "/refunds", Map.of("amount", 10), Map.class);
+        UUID refundId = UUID.fromString((String) res.getBody().get("id"));
+
+        DeadLetter dl = await().atMost(Duration.ofSeconds(60)).until(() -> deadLetters
+                .findByRefundIdAndChannelAndStatus(refundId, NotificationChannel.MERCHANT_WEBHOOK, DeadLetterStatus.OPEN)
+                .orElse(null), java.util.Objects::nonNull);
+        assertThat(dl.getPaymentId()).isEqualTo(paymentId);
+        // The payment's own webhook was delivered earlier: no dead letter for it.
+        assertThat(deadLetters.findByPaymentIdAndChannelAndRefundIdIsNullAndStatus(paymentId, NotificationChannel.MERCHANT_WEBHOOK,
+                DeadLetterStatus.OPEN)).isEmpty();
+
+        merchant.outage(false);
+        assertThat(ops().postForEntity("/api/admin/dead-letters/" + dl.getId() + "/replay", null, Void.class).getStatusCode())
+                .isEqualTo(HttpStatus.ACCEPTED);
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(merchant.list())
+                .filteredOn(e -> (refundId + ":SUCCEEDED").equals(e.eventId()))
+                .extracting(MerchantNotification::type).containsExactly("refund.succeeded"));
+        await().atMost(Duration.ofSeconds(10)).until(() ->
+                deadLetters.findById(dl.getId()).orElseThrow().getStatus() == DeadLetterStatus.REPLAYED);
+    }
+
+    @Test
     void openDeadLetterCanBeResolvedByHand() {
         merchant.outage(true);
         UUID paymentId = create();
         DeadLetter dl = await().atMost(Duration.ofSeconds(60)).until(() -> deadLetters
-                .findByPaymentIdAndChannelAndStatus(paymentId, NotificationChannel.MERCHANT_WEBHOOK, DeadLetterStatus.OPEN)
+                .findByPaymentIdAndChannelAndRefundIdIsNullAndStatus(paymentId, NotificationChannel.MERCHANT_WEBHOOK, DeadLetterStatus.OPEN)
                 .orElse(null), java.util.Objects::nonNull);
         merchant.outage(false);
 

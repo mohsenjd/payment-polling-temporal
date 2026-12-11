@@ -14,6 +14,9 @@ public class DeadLetter {
     @Column(nullable = false)
     private UUID paymentId;
 
+    /** Set when the notification was about a refund of the payment; null for the payment's own. */
+    private UUID refundId;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 32)
     private NotificationChannel channel;
@@ -46,6 +49,11 @@ public class DeadLetter {
     }
 
     public DeadLetter(UUID paymentId, NotificationChannel channel, String lastError) {
+        this(paymentId, null, channel, lastError);
+    }
+
+    public DeadLetter(UUID paymentId, UUID refundId, NotificationChannel channel, String lastError) {
+        this.refundId = refundId;
         this.id = UUID.randomUUID();
         this.paymentId = paymentId;
         this.channel = channel;
@@ -87,6 +95,7 @@ public class DeadLetter {
 
     public UUID getId() { return id; }
     public UUID getPaymentId() { return paymentId; }
+    public UUID getRefundId() { return refundId; }
     public NotificationChannel getChannel() { return channel; }
     public DeadLetterStatus getStatus() { return status; }
     public String getLastError() { return lastError; }
