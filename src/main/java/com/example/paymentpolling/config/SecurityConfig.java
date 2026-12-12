@@ -39,7 +39,7 @@ import org.springframework.security.web.authentication.www.BasicAuthenticationFi
  * from curl or a tool, not a browser tab you also use for other sites.
  */
 @Configuration
-@EnableConfigurationProperties({SecurityProperties.class, RateLimitProperties.class})
+@EnableConfigurationProperties({SecurityProperties.class, RateLimitProperties.class, AuthFailureLimitProperties.class})
 public class SecurityConfig {
 
     static final String OPS = "OPS";
@@ -50,8 +50,10 @@ public class SecurityConfig {
     /** The merchant API: who is calling decides whose payments they see (checked again in PaymentController). */
     @Bean
     @Order(1)
-    SecurityFilterChain merchantApi(HttpSecurity http, MerchantDirectory merchants, MerchantRateLimiter rateLimiter)
+    SecurityFilterChain merchantApi(HttpSecurity http, MerchantDirectory merchants, MerchantRateLimiter rateLimiter,
+                                    AuthFailureLimiter authFailures, AuthFailureLimitProperties authFailureProps)
             throws Exception {
+        var addresses = new ClientAddresses(authFailureProps.trustedProxies());
         http.securityMatcher("/api/payments", "/api/payments/**")
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/payments").hasRole(MerchantApiKeyFilter.ROLE)
@@ -61,10 +63,15 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/payments/*/check-now", "/api/payments/*/cancel", "/api/payments/*/refunds")
                         .hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
                         .anyRequest().denyAll())
-                .addFilterBefore(new MerchantApiKeyFilter(merchants, rateLimiter), BasicAuthenticationFilter.class)
+                .addFilterBefore(new MerchantApiKeyFilter(merchants, rateLimiter, authFailures, addresses), BasicAuthenticationFilter.class)
                 .httpBasic(basic -> basic.authenticationEntryPoint((req, res, e) -> writeUnauthorized(res, "Unknown ops credentials")))
-                .exceptionHandling(ex -> ex.authenticationEntryPoint((req, res, e) ->
-                        writeUnauthorized(res, "Send your API key: Authorization: Bearer <key>")))
+                .exceptionHandling(ex -> ex.authenticationEntryPoint((req, res, e) -> {
+                    // No credentials at all (a wrong key was answered in the filter, a wrong ops password by Basic).
+                    if (req.getAttribute(MerchantApiKeyFilter.CLIENT_ADDRESS) instanceof String address) {
+                        authFailures.recordFailure(address, AuthFailureLimiter.Reason.MISSING);
+                    }
+                    writeUnauthorized(res, "Send your API key: Authorization: Bearer <key>");
+                }))
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.disable());
         return http.build();

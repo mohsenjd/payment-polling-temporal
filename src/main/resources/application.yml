@@ -93,6 +93,14 @@ demo:
     burst: 50                  # requests allowed at once
     merchants: {}              # overrides, e.g. m_big: {requests-per-second: 100, burst: 200}
 
+  auth-failure-limit:        # per client address, on /api/payments/**: no API key or an unknown one → after too many,
+    enabled: true            # 429 + Retry-After before any database lookup. A key that worked recently still gets in.
+    requests-per-second: 5     # failures allowed per second, sustained
+    burst: 20                  # failures allowed at once
+    max-tracked-addresses: 10000
+    known-key-ttl: 10m
+    trusted-proxies: []        # reverse proxies whose X-Forwarded-For is believed, e.g. [10.0.0.0/8]. Empty: ignore it
+
 management:
   endpoints:
     web:

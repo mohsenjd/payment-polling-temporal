@@ -54,6 +54,20 @@ groups:
             Their requests get 429. Check their integration for a retry loop that ignores Retry-After; if the traffic
             is real, raise their limit (demo.rate-limit.merchants.<id>).
 
+      - alert: ApiAuthFailuresHigh
+        # Requests with no API key, or one that matches no merchant. A few are normal (a typo, a test); a steady
+        # stream is a merchant still sending a revoked key, or someone guessing keys. Addresses over their limit
+        # are already refused with 429 (api_auth_throttled_total); this tells a person it's happening.
+        expr: sum(rate(api_auth_failed_total[5m])) * 60 > 30
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanize }} failed authentications/min on the payment API"
+          description: >-
+            Mostly unknown_key: a merchant may still be sending a revoked key (compare the keys' last use in
+            GET /api/admin/merchants/{id}/keys) or someone is guessing keys. Mostly missing: a client that lost its
+            Authorization header. See the Merchant API row of the Payments dashboard; the log has no per-request trace.
+
       - alert: RefundTakingLong
         # Refunds have no deadline (an unanswered refund must not be guessed at), so this is what notices one
         # that never settles. Demo refunds settle in seconds; real ones can take days: set to your provider's.

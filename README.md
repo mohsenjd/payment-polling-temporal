@@ -204,6 +204,21 @@ and a detail naming the limit, before any work is done. Ops calls aren't limited
 merchant (`api_rate_limited_total`), and `MerchantRateLimited` alerts when a merchant is refused for 10 minutes
 straight, which usually means a retry loop that ignores `Retry-After`.
 
+**Failed authentications per address.** A request with no API key, or one that matches no merchant (including a
+revoked key), is refused with `401`, and still costs a database lookup. So each client address may fail only 20
+times at once, then 5 per second on average (`demo.auth-failure-limit`). Over that, requests from that address get
+`429` with `Retry-After` before anything is looked up. A key that authenticated in the last 10 minutes is still let
+through, so a working merchant behind the same NAT or proxy as a broken client isn't locked out. Ops (Basic) aren't
+counted. Failures are counted by reason (`api_auth_failed_total{reason="missing|unknown_key"}`), refusals in
+`api_auth_throttled_total`, and `ApiAuthFailuresHigh` alerts on a steady stream: usually a merchant still sending a
+revoked key, or someone guessing keys.
+
+The address is the TCP peer. Behind a reverse proxy or load balancer, list it in
+`demo.auth-failure-limit.trusted-proxies` (addresses or CIDR ranges): then the nearest address in `X-Forwarded-For`
+that isn't a trusted proxy counts, read from the right, since everything to the left was written by the client.
+Without a trusted proxy the header is ignored, because anyone can write it. Memory is bounded
+(`max-tracked-addresses`, default 10 000): addresses that stopped failing are forgotten first.
+
 **Ops** use HTTP Basic on `/api/admin/**` and `/actuator/**`, and may also read any payment, call check-now and
 cancel or refund it (support; cancels and refunds are recorded in the [audit trail](#audit-trail)), but not create payments. Accounts come from `demo.security`:
 
@@ -228,6 +243,7 @@ scrapes them every 5 s:
 | `payment_time_to_final_seconds{status}` (histogram) | How long customers wait for a result; p50/p95/p99 |
 | `payments_pending`, `payments_pending_oldest_age_seconds` | Backlog, and whether tracking is stuck |
 | `api_rate_limited_total{merchant}` | Payment API requests refused by a merchant's rate limit |
+| `api_auth_failed_total{reason}`, `api_auth_throttled_total` | Payment API requests with no key (`missing`) or an unknown or revoked one (`unknown_key`), and those refused because their address failed too often |
 | `refunds_requested_total`, `refunds_finalized_total{status}`, `refund_time_to_final_seconds`, `refunds_pending`, `refunds_pending_oldest_age_seconds` | Refunds asked for, how they ended and how long they took; whether one is stuck |
 | `notifications_attempts_total{channel,outcome}` | Email and webhook delivery attempts, including failed ones that will be retried |
 | `dead_letters_open{channel}`, `dead_letters_recorded_total`, `dead_letters_replays_total{outcome}` | Notifications that gave up, and what happened to them |
@@ -251,6 +267,7 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `ProviderErrorRateHigh` | more than 25 % of provider calls fail for 5 min: 5xx, 408, 429 or no response. A 404, 409 or 422 is the provider answering, not failing |
 | `ProviderSlow` | a provider endpoint's p95 call time is above 5 s for 10 min |
 | `MerchantRateLimited` | a merchant has been refused by its rate limit (more than 1 request/min) for 10 min |
+| `ApiAuthFailuresHigh` | more than 30 payment API requests a minute fail authentication (no key, unknown or revoked key) for 10 min |
 | `RefundTakingLong` | the oldest pending refund is older than 30 min (refunds have no deadline; set this to your provider's) |
 
 ### Dashboard
@@ -262,7 +279,7 @@ what to look for. Top to bottom:
   and the provider error rate, coloured at the same thresholds as the alerts.
 - **Refunds**: requested and settled per minute, pending refunds and the oldest one, and time to settle.
 - **Merchant API**: payment API requests by endpoint and status (401: unknown or revoked key, 429: rate limited),
-  and refused requests per merchant.
+  refused requests per merchant, and failed authentications by reason with the requests throttled for them.
 - **Payments**: created and finalized per minute by outcome, time to a final status (p50/p95/p99), and outcomes in
   the selected time range.
 - **Provider**: calls per second by endpoint and status, call time (p95 per endpoint, p50 and p99 overall, with the 5 s alert line), and the bulk changes feed.
@@ -455,6 +472,11 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   its grace period, a revoked key fails on the next request, the last working key can't be revoked without
   `force`), ops-only and validated, at most 5 keys; a merchant over its limit gets `429` with an honest
   `Retry-After` while other merchants and ops are unaffected. `MerchantRateLimiterTest`: the token bucket on a fake clock.
+- `SecurityIntegrationTest` (failed authentications): an address sending bad and missing keys gets `429` after its
+  burst, while a key that worked from the same address, ops and other addresses carry on; the counters move.
+  `AuthFailureLimiterTest`: the per-address bucket on a fake clock, memory bound, known keys.
+  `ClientAddressesTest`: `X-Forwarded-For` is only believed from trusted proxies, read from the right, and junk in it
+  can't buy a fresh address.
 - `BulkPollingIntegrationTest`: 12 payments in bulk mode settle through the changes feed over real
   HTTP with **zero** per-payment status calls, across multiple pages.
 - `PendingPaymentStarterTest`: a payment saved without a workflow gets one started, exactly once.
@@ -527,7 +549,7 @@ and the Hibernate schema validation are exercised on every build.
 - Run the app as a database user that may only `INSERT` and `SELECT` on `audit_events` (the table's owner could drop its triggers), ship events to long-term storage, and decide how long to keep them.
 - Refund a late success straight from its reconciliation (today: accept, then refund), and resolve it when the refund settles.
 - Let merchants create and rotate their own API keys from a dashboard (today ops do it through the admin API), and expire keys that haven't been used for months.
-- The rate limit is per app instance: with N instances a merchant gets up to N times its limit. Share it through Redis or enforce it at the API gateway; also limit requests with an unknown key per client IP, since each one costs a database lookup.
+- The rate limit is per app instance: with N instances a merchant gets up to N times its limit. Share it through Redis or enforce it at the API gateway. The same goes for the per-address limit on failed authentications; also limit at the gateway or WAF, which sees addresses before they reach any app instance, and set `trusted-proxies` to your load balancer's addresses. Failed ops (Basic) logins aren't limited yet.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start.
 - Raise `unknown-reference-limit` if your provider's reads can lag right after a create (a fresh reference may 404 briefly).
 - For very large change volumes, signal in batches or with `SignalWithStart`, and size `page-size` / `sync-interval` against the provider's rate limit.

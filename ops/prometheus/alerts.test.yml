@@ -135,6 +135,40 @@ tests:
                 Their requests get 429. Check their integration for a retry loop that ignores Retry-After; if the traffic
                 is real, raise their limit (demo.rate-limit.merchants.<id>).
 
+  - name: a steady stream of failed authentications warns; a few bad keys don't
+    interval: 1m
+    input_series:
+      - series: 'api_auth_failed_total{reason="unknown_key"}'
+        values: '0+40x30'       # 40 a minute: a revoked key still in use, or guessing
+      - series: 'api_auth_failed_total{reason="missing"}'
+        values: '0+5x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ApiAuthFailuresHigh
+        exp_alerts: []          # over, but not for 10m yet
+      - eval_time: 16m
+        alertname: ApiAuthFailuresHigh
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: 45 failed authentications/min on the payment API
+              description: >-
+                Mostly unknown_key: a merchant may still be sending a revoked key (compare the keys' last use in
+                GET /api/admin/merchants/{id}/keys) or someone is guessing keys. Mostly missing: a client that lost its
+                Authorization header. See the Merchant API row of the Payments dashboard; the log has no per-request trace.
+
+  - name: a few failed authentications a minute stay quiet
+    interval: 1m
+    input_series:
+      - series: 'api_auth_failed_total{reason="unknown_key"}'
+        values: '0+10x30'
+      - series: 'api_auth_failed_total{reason="missing"}'
+        values: '0+10x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ApiAuthFailuresHigh
+        exp_alerts: []
+
   - name: a refund pending over 30 minutes warns, a young one doesn't
     interval: 1m
     input_series:

@@ -26,7 +26,7 @@ public class MerchantRateLimiter {
     private final RateLimitProperties props;
     private final MeterRegistry registry;
     private final LongSupplier nanoTime;
-    private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
+    private final Map<String, TokenBucket> buckets = new ConcurrentHashMap<>();
 
     private final Optional<JdbcClient> jdbc;
 
@@ -42,7 +42,6 @@ public class MerchantRateLimiter {
         this.nanoTime = nanoTime;
     }
 
-    /** @param retryAfter zero if allowed; otherwise how long until the next request would be */
     /**
      * Exports the counter as 0 for every merchant from startup, so the dashboard and the alert see a series before
      * the first refusal. (A merchant added later appears on its first one.)
@@ -53,6 +52,7 @@ public class MerchantRateLimiter {
                 .forEach(id -> registry.counter("api.rate.limited", "merchant", id)));
     }
 
+    /** @param retryAfter zero if allowed; otherwise how long until the next request would be */
     public record Decision(boolean allowed, Duration retryAfter, RateLimitProperties.Limit limit) {
     }
 
@@ -61,36 +61,12 @@ public class MerchantRateLimiter {
             return new Decision(true, Duration.ZERO, null);
         }
         var limit = props.limitFor(merchantId);
-        Bucket bucket = buckets.computeIfAbsent(merchantId, id -> new Bucket(limit, nanoTime.getAsLong()));
+        TokenBucket bucket = buckets.computeIfAbsent(merchantId,
+                id -> new TokenBucket(limit.requestsPerSecond(), limit.burst(), nanoTime.getAsLong()));
         long waitNanos = bucket.take(nanoTime.getAsLong());
         if (waitNanos > 0) {
             registry.counter("api.rate.limited", "merchant", merchantId).increment();
         }
         return new Decision(waitNanos == 0, Duration.ofNanos(waitNanos), limit);
-    }
-
-    private static final class Bucket {
-        private final double capacity;
-        private final double tokensPerNano;
-        private double tokens;
-        private long last;
-
-        Bucket(RateLimitProperties.Limit limit, long now) {
-            this.capacity = Math.max(1, limit.burst());
-            this.tokensPerNano = limit.requestsPerSecond() / 1e9;
-            this.tokens = capacity;
-            this.last = now;
-        }
-
-        /** Takes a token and returns 0, or returns how many nanos until one is available (taking nothing). */
-        synchronized long take(long now) {
-            tokens = Math.min(capacity, tokens + (now - last) * tokensPerNano);
-            last = now;
-            if (tokens >= 1) {
-                tokens -= 1;
-                return 0;
-            }
-            return (long) Math.ceil((1 - tokens) / tokensPerNano);
-        }
     }
 }

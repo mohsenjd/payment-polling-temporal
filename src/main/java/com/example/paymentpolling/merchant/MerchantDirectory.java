@@ -68,7 +68,7 @@ public class MerchantDirectory {
                 .param(java.sql.Timestamp.from(now)).param(keyId).update();
     }
 
-    static String hash(String apiKey) {
+    public static String hash(String apiKey) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(apiKey.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {

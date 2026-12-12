@@ -991,7 +991,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 14,
+        "w": 10,
         "x": 0,
         "y": 31
       },
@@ -1045,8 +1045,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 10,
-        "x": 14,
+        "w": 7,
+        "x": 10,
         "y": 31
       },
       "targets": [
@@ -1058,6 +1058,69 @@
           "expr": "sum by (merchant) (rate(api_rate_limited_total[2m])) * 60",
           "legendFormat": "{{merchant}}",
           "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "axisSoftMax": 5
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 34,
+      "title": "Failed authentications, per minute",
+      "description": "Requests with no API key (missing) or one that matches no merchant (unknown_key, which includes revoked keys), and requests refused with 429 because their address failed too often (throttled). A steady unknown_key line: a merchant still sending a revoked key, or someone guessing keys. ApiAuthFailuresHigh fires over 30 a minute for 10 minutes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 7,
+        "x": 17,
+        "y": 31
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (reason) (rate(api_auth_failed_total[2m])) * 60",
+          "legendFormat": "{{reason}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(api_auth_throttled_total[2m])) * 60",
+          "legendFormat": "throttled (429)",
+          "refId": "B"
         }
       ],
       "fieldConfig": {

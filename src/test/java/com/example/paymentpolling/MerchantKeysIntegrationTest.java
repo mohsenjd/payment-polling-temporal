@@ -24,6 +24,7 @@ import org.springframework.http.ResponseEntity;
         "demo.psp.fake-error-rate=0",
         "demo.rate-limit.merchants.m_rl.requests-per-second=1", // same settings as SecurityIntegrationTest:
         "demo.rate-limit.merchants.m_rl.burst=3",               // both share one app
+        "demo.auth-failure-limit.trusted-proxies=127.0.0.1,::1", // tests pose as clients via X-Forwarded-For
 })
 class MerchantKeysIntegrationTest {
 

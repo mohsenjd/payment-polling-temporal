@@ -22,6 +22,7 @@ import org.springframework.http.ResponseEntity;
         "demo.psp.fake-error-rate=0",
         "demo.rate-limit.merchants.m_rl.requests-per-second=1", // same settings as MerchantKeysIntegrationTest:
         "demo.rate-limit.merchants.m_rl.burst=3",               // both share one app
+        "demo.auth-failure-limit.trusted-proxies=127.0.0.1,::1", // tests pose as clients via X-Forwarded-For
 })
 class SecurityIntegrationTest {
 
@@ -118,5 +119,70 @@ class SecurityIntegrationTest {
         assertThat(ops().getForEntity(path, String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(ops().postForEntity("/api/payments", ORDER, String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(metrics().getForEntity(path, String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    // --- failed authentications per client address (demo.auth-failure-limit: bursts of 20, then 5 per second) ---
+
+    /** A client at {@code address}: the test app trusts 127.0.0.1 as a proxy, so X-Forwarded-For is believed. */
+    private TestRestTemplate at(String address, String authorization) {
+        var builder = new org.springframework.boot.web.client.RestTemplateBuilder().rootUri(http.getRootUri())
+                .defaultHeader("X-Forwarded-For", address);
+        if (authorization != null) {
+            builder = builder.defaultHeader("Authorization", authorization);
+        }
+        return new TestRestTemplate(builder);
+    }
+
+    private double metric(String name, String... tags) {
+        String body = metrics().getForObject("/actuator/prometheus", String.class);
+        var m = java.util.regex.Pattern.compile("(?m)^" + name + "\\{([^}]*)} (\\S+)$").matcher(body);
+        double sum = 0;
+        while (m.find()) {
+            String labels = m.group(1);
+            if (java.util.Arrays.stream(tags).allMatch(labels::contains)) {
+                sum += Double.parseDouble(m.group(2));
+            }
+        }
+        return sum;
+    }
+
+    @Test
+    void anAddressSendingBadKeysIsSlowedDownButAWorkingKeyStillGetsIn() {
+        String address = "203.0.113.7";
+        var working = at(address, "Bearer test-key-m_sec");
+        var guessing = at(address, "Bearer guess-1234");
+        var anonymous = at(address, null);
+        assertThat(working.getForEntity("/api/payments", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        double unknownBefore = metric("api_auth_failed_total", "reason=\"unknown_key\"");
+        double throttledBefore = metric("api_auth_throttled_total");
+
+        int unauthorized = 0;
+        ResponseEntity<String> refused = null;
+        for (int i = 0; i < 40 && refused == null; i++) {
+            var answer = (i % 2 == 0 ? guessing : anonymous).getForEntity("/api/payments", String.class);
+            if (answer.getStatusCode() == HttpStatus.UNAUTHORIZED) {
+                unauthorized++;
+            } else {
+                refused = answer;
+            }
+        }
+        // 20 at once, plus whatever refilled at 5 per second while the requests ran.
+        assertThat(unauthorized).isBetween(20, 30);
+        assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(refused.getHeaders().getFirst(HttpHeaders.RETRY_AFTER)).isEqualTo("1");
+        assertThat(refused.getBody()).contains("without a valid API key from your address");
+
+        // The merchant behind the same address isn't locked out: its key worked recently.
+        assertThat(working.getForEntity("/api/payments", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        // Ops (Basic) aren't counted or limited here.
+        assertThat(http.withBasicAuth("ops", "ops-change-me").getForEntity("/api/payments?merchantId=m_sec", String.class)
+                .getStatusCode()).isEqualTo(HttpStatus.OK);
+        // Another address is unaffected: an ordinary 401.
+        assertThat(at("203.0.113.8", "Bearer guess-1234").getForEntity("/api/payments", String.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        assertThat(metric("api_auth_failed_total", "reason=\"unknown_key\"") - unknownBefore).isGreaterThanOrEqualTo(11);
+        assertThat(metric("api_auth_failed_total", "reason=\"missing\"")).isGreaterThanOrEqualTo(10);
+        assertThat(metric("api_auth_throttled_total") - throttledBefore).isGreaterThanOrEqualTo(1);
     }
 }
