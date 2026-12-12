@@ -64,11 +64,14 @@ groups:
             (POST /api/admin/reconciliations/{paymentId}/resolve).
 
       - alert: ProviderErrorRateHigh
-        # Provider calls are those to .../payments...; the regex must match the whole uri label
+        # Provider calls are those to .../payments... and .../refunds...; the regex must match the whole uri label
         # (it includes the base path). With a real provider, filtering on client_name="<provider host>" is simpler.
+        # Failing = what the activities retry: 5xx, 408, 429, and no (readable) response: status="CLIENT_ERROR" or "IO_ERROR".
+        # Other 4xx are the provider answering: 404 for a lost payment, 409 for a cancel that came too late,
+        # 422 for a refused refund. They are business outcomes, handled by the workflows, not an outage.
         expr: |
-          sum(rate(http_client_requests_seconds_count{uri=~".*/payments.*", outcome!="SUCCESS"}[5m]))
-            / sum(rate(http_client_requests_seconds_count{uri=~".*/payments.*"}[5m])) > 0.25
+          sum(rate(http_client_requests_seconds_count{uri=~".*/(payments|refunds).*", status=~"5..|408|429|CLIENT_ERROR|IO_ERROR"}[5m]))
+            / sum(rate(http_client_requests_seconds_count{uri=~".*/(payments|refunds).*"}[5m])) > 0.25
         for: 5m
         labels: { severity: warning }
         annotations:

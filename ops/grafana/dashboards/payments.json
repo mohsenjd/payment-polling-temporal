@@ -393,7 +393,7 @@
       "type": "stat",
       "id": 7,
       "title": "Provider errors (5 min)",
-      "description": "Share of provider calls that didn't succeed. ProviderErrorRateHigh fires above 25 % for 5 min. The demo provider fails 20 % on purpose; cancels that come too late (409) count here too.",
+      "description": "Share of provider calls that failed: 5xx, 408, 429 or no response, the ones the activities retry. ProviderErrorRateHigh fires above 25 % for 5 min. Expected answers don't count: 404 for a lost payment, 409 for a cancel that came too late, 422 for a refused refund. The demo provider fails 20 % on purpose.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -410,7 +410,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(http_client_requests_seconds_count{uri=~\".*/payments.*\", outcome!=\"SUCCESS\"}[5m])) / sum(rate(http_client_requests_seconds_count{uri=~\".*/payments.*\"}[5m]))",
+          "expr": "sum(rate(http_client_requests_seconds_count{uri=~\".*/(payments|refunds).*\", status=~\"5..|408|429|CLIENT_ERROR|IO_ERROR\"}[5m])) / sum(rate(http_client_requests_seconds_count{uri=~\".*/(payments|refunds).*\"}[5m]))",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -984,7 +984,7 @@
       "type": "timeseries",
       "id": 14,
       "title": "Provider calls per second",
-      "description": "By endpoint and result. 503s are retried inside the activity; 404 on a status read means it doesn't know the reference.",
+      "description": "By endpoint and result. 503s are retried inside the activity; 404 on a status read means it doesn't know the reference; 409 on a cancel and 422 on a refund are the provider saying no.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1001,7 +1001,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (method, uri, status) (rate(http_client_requests_seconds_count{uri=~\".*/payments.*\"}[2m]))",
+          "expr": "sum by (method, uri, status) (rate(http_client_requests_seconds_count{uri=~\".*/(payments|refunds).*\"}[2m]))",
           "legendFormat": "{{method}} {{uri}} {{status}}",
           "refId": "A"
         }
@@ -1058,7 +1058,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (uri) (rate(http_client_requests_seconds_sum{uri=~\".*/payments.*\"}[2m])) / sum by (uri) (rate(http_client_requests_seconds_count{uri=~\".*/payments.*\"}[2m]))",
+          "expr": "sum by (uri) (rate(http_client_requests_seconds_sum{uri=~\".*/(payments|refunds).*\"}[2m])) / sum by (uri) (rate(http_client_requests_seconds_count{uri=~\".*/(payments|refunds).*\"}[2m]))",
           "legendFormat": "avg {{uri}}",
           "refId": "A"
         },
@@ -1067,7 +1067,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (uri) (http_client_requests_seconds_max{uri=~\".*/payments.*\"})",
+          "expr": "max by (uri) (http_client_requests_seconds_max{uri=~\".*/(payments|refunds).*\"})",
           "legendFormat": "max {{uri}}",
           "refId": "B"
         }

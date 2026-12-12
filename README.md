@@ -220,7 +220,7 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `PaymentTrackingStuck` | the oldest pending payment is older than 15 min, i.e. past the polling timeout |
 | `PaymentsExpiring` | a payment expired without a final provider status in the last 15 min (reconciliation starts automatically) |
 | `PaymentNeedsReconciliation` | an expired payment needs a person: the provider settled it late, or still has no final status |
-| `ProviderErrorRateHigh` | more than 25 % of provider calls fail for 5 min |
+| `ProviderErrorRateHigh` | more than 25 % of provider calls fail for 5 min: 5xx, 408, 429 or no response. A 404, 409 or 422 is the provider answering, not failing |
 | `RefundTakingLong` | the oldest pending refund is older than 30 min (refunds have no deadline; set this to your provider's) |
 
 ### Dashboard
