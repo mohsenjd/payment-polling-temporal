@@ -68,6 +68,19 @@ groups:
             GET /api/admin/merchants/{id}/keys) or someone is guessing keys. Mostly missing: a client that lost its
             Authorization header. See the Merchant API row of the Payments dashboard; the log has no per-request trace.
 
+      - alert: OpsLoginFailures
+        # Wrong passwords for the ops or metrics account (HTTP Basic, wherever it's accepted). A typo is a few; this
+        # is a steady run for 10 minutes. There's no per-user lockout (anyone could lock ops out), so a person decides.
+        expr: sum(rate(ops_login_failed_total[5m])) * 60 > 3
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanize }} wrong ops passwords/min"
+          description: >-
+            Each address gets 429 after 10 wrong passwords, then one try every 6 s, so this is someone keeping at it, or
+            a script with an old password. The log has a line per failure with the address
+            ("Wrong ops password"); change the password if it may have leaked.
+
       - alert: RefundTakingLong
         # Refunds have no deadline (an unanswered refund must not be guessed at), so this is what notices one
         # that never settles. Demo refunds settle in seconds; real ones can take days: set to your provider's.

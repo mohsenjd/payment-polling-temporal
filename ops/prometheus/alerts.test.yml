@@ -169,6 +169,40 @@ tests:
         alertname: ApiAuthFailuresHigh
         exp_alerts: []
 
+  - name: a steady run of wrong ops passwords warns; a few typos don't
+    interval: 1m
+    input_series:
+      - series: 'ops_login_failed_total{username="ops"}'
+        values: '0+4x30'        # 4 a minute for half an hour: someone keeping at it
+      - series: 'ops_login_failed_total{username="other"}'
+        values: '0+1x30'
+      - series: 'ops_login_failed_total{username="prometheus"}'
+        values: '0 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3'   # a burst of typos, then nothing
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: OpsLoginFailures
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: OpsLoginFailures
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: 5 wrong ops passwords/min
+              description: >-
+                Each address gets 429 after 10 wrong passwords, then one try every 6 s, so this is someone keeping at it, or
+                a script with an old password. The log has a line per failure with the address
+                ("Wrong ops password"); change the password if it may have leaked.
+
+  - name: a few wrong ops passwords stay quiet
+    interval: 1m
+    input_series:
+      - series: 'ops_login_failed_total{username="ops"}'
+        values: '0 2 4 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: OpsLoginFailures
+        exp_alerts: []
+
   - name: a refund pending over 30 minutes warns, a young one doesn't
     interval: 1m
     input_series:

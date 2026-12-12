@@ -39,7 +39,8 @@ import org.springframework.security.web.authentication.www.BasicAuthenticationFi
  * from curl or a tool, not a browser tab you also use for other sites.
  */
 @Configuration
-@EnableConfigurationProperties({SecurityProperties.class, RateLimitProperties.class, AuthFailureLimitProperties.class})
+@EnableConfigurationProperties({SecurityProperties.class, RateLimitProperties.class, AuthFailureLimitProperties.class,
+        OpsLoginLimitProperties.class})
 public class SecurityConfig {
 
     static final String OPS = "OPS";
@@ -51,9 +52,8 @@ public class SecurityConfig {
     @Bean
     @Order(1)
     SecurityFilterChain merchantApi(HttpSecurity http, MerchantDirectory merchants, MerchantRateLimiter rateLimiter,
-                                    AuthFailureLimiter authFailures, AuthFailureLimitProperties authFailureProps)
+                                    AuthFailureLimiter authFailures, OpsLoginLimiter opsLogins, ClientAddresses addresses)
             throws Exception {
-        var addresses = new ClientAddresses(authFailureProps.trustedProxies());
         http.securityMatcher("/api/payments", "/api/payments/**")
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/payments").hasRole(MerchantApiKeyFilter.ROLE)
@@ -64,6 +64,7 @@ public class SecurityConfig {
                         .hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
                         .anyRequest().denyAll())
                 .addFilterBefore(new MerchantApiKeyFilter(merchants, rateLimiter, authFailures, addresses), BasicAuthenticationFilter.class)
+                .addFilterBefore(new OpsLoginLimitFilter(opsLogins, addresses), BasicAuthenticationFilter.class)
                 .httpBasic(basic -> basic.authenticationEntryPoint((req, res, e) -> writeUnauthorized(res, "Unknown ops credentials")))
                 .exceptionHandling(ex -> ex.authenticationEntryPoint((req, res, e) -> {
                     // No credentials at all (a wrong key was answered in the filter, a wrong ops password by Basic).
@@ -87,17 +88,25 @@ public class SecurityConfig {
 
     @Bean
     @Order(2)
-    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, OpsLoginLimiter opsLogins, ClientAddresses addresses)
+            throws Exception {
         http.authorizeHttpRequests(auth -> auth
                         .requestMatchers(EndpointRequest.to("health", "info")).permitAll()
                         .requestMatchers(EndpointRequest.to("prometheus")).hasAnyRole(METRICS, OPS)
                         .requestMatchers(EndpointRequest.toAnyEndpoint()).hasRole(OPS)
                         .requestMatchers("/api/admin/**").hasRole(OPS)
                         .anyRequest().permitAll())
+                .addFilterBefore(new OpsLoginLimitFilter(opsLogins, addresses), BasicAuthenticationFilter.class)
                 .httpBasic(Customizer.withDefaults())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.disable());
         return http.build();
+    }
+
+    /** Who is calling, by address: for the limits on wrong API keys and wrong ops passwords. */
+    @Bean
+    ClientAddresses clientAddresses(AuthFailureLimitProperties props) {
+        return new ClientAddresses(props.trustedProxies());
     }
 
     @Bean

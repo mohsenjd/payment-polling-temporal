@@ -232,6 +232,18 @@ demo page. No session cookie is issued, so every call carries its credentials; C
 protection is off for that reason. Every admin decision (accept, resolve, replay) is recorded in the
 [audit trail](#audit-trail) with the user who made it. The app logs a warning at startup while a demo password is in use.
 
+**Wrong passwords are limited per address.** There's no login page: with Basic every request is a login, so the
+limit sits in front of every place Basic is accepted (`/api/admin/**`, actuator, support calls on the payment API).
+Each client address may send 10 wrong passwords at once, then one more every 6 s (`demo.ops-login-limit`). Over that,
+Basic requests from it get `429` with `Retry-After` before the password is checked, which also matters because a
+`{bcrypt}` check is deliberately slow. Credentials that worked in the last 10 minutes still get in from a limited
+address, so a guessing script next to the real ops (or Prometheus) doesn't lock them out; only an HMAC of them is
+kept in memory, under a key made at startup. There's no lockout per username, since anyone could then lock out `ops`
+by guessing wrong. Addresses are worked out as for the API-key limit, including its `trusted-proxies`. Each failure
+is logged (`Wrong ops password for user '…' from <address>`, never the password) and counted in
+`ops_login_failed_total{username}`: one series per configured account, plus `other` for any made-up name.
+`OpsLoginFailures` alerts on a steady run.
+
 ## Metrics and alerts
 
 `GET /actuator/prometheus` exposes three kinds of metrics, and Prometheus in `docker-compose.yml`
@@ -243,6 +255,7 @@ scrapes them every 5 s:
 | `payment_time_to_final_seconds{status}` (histogram) | How long customers wait for a result; p50/p95/p99 |
 | `payments_pending`, `payments_pending_oldest_age_seconds` | Backlog, and whether tracking is stuck |
 | `api_rate_limited_total{merchant}` | Payment API requests refused by a merchant's rate limit |
+| `ops_login_failed_total{username}`, `ops_login_throttled_total` | Wrong ops or metrics passwords (`other`: a username that isn't a configured account), and Basic requests refused because their address sent too many |
 | `api_auth_failed_total{reason}`, `api_auth_throttled_total` | Payment API requests with no key (`missing`) or an unknown or revoked one (`unknown_key`), and those refused because their address failed too often |
 | `refunds_requested_total`, `refunds_finalized_total{status}`, `refund_time_to_final_seconds`, `refunds_pending`, `refunds_pending_oldest_age_seconds` | Refunds asked for, how they ended and how long they took; whether one is stuck |
 | `notifications_attempts_total{channel,outcome}` | Email and webhook delivery attempts, including failed ones that will be retried |
@@ -267,6 +280,7 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `ProviderErrorRateHigh` | more than 25 % of provider calls fail for 5 min: 5xx, 408, 429 or no response. A 404, 409 or 422 is the provider answering, not failing |
 | `ProviderSlow` | a provider endpoint's p95 call time is above 5 s for 10 min |
 | `MerchantRateLimited` | a merchant has been refused by its rate limit (more than 1 request/min) for 10 min |
+| `OpsLoginFailures` | more than 3 wrong ops or metrics passwords a minute for 10 min |
 | `ApiAuthFailuresHigh` | more than 30 payment API requests a minute fail authentication (no key, unknown or revoked key) for 10 min |
 | `RefundTakingLong` | the oldest pending refund is older than 30 min (refunds have no deadline; set this to your provider's) |
 
@@ -278,8 +292,9 @@ what to look for. Top to bottom:
 - **Right now**: app up, pending payments, the oldest one, payments that need a person, open dead letters,
   and the provider error rate, coloured at the same thresholds as the alerts.
 - **Refunds**: requested and settled per minute, pending refunds and the oldest one, and time to settle.
-- **Merchant API**: payment API requests by endpoint and status (401: unknown or revoked key, 429: rate limited),
-  refused requests per merchant, and failed authentications by reason with the requests throttled for them.
+- **Merchant API and ops logins**: payment API requests by endpoint and status (401: unknown or revoked key, 429: rate limited),
+  refused requests per merchant, failed API key authentications by reason, and wrong ops passwords by username, each
+  with the requests throttled for them.
 - **Payments**: created and finalized per minute by outcome, time to a final status (p50/p95/p99), and outcomes in
   the selected time range.
 - **Provider**: calls per second by endpoint and status, call time (p95 per endpoint, p50 and p99 overall, with the 5 s alert line), and the bulk changes feed.
@@ -477,6 +492,10 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   `AuthFailureLimiterTest`: the per-address bucket on a fake clock, memory bound, known keys.
   `ClientAddressesTest`: `X-Forwarded-For` is only believed from trusted proxies, read from the right, and junk in it
   can't buy a fresh address.
+- `SecurityIntegrationTest` (wrong ops passwords): an address guessing gets `429` after 10, on the admin API, support
+  calls and the metrics endpoint alike, while credentials that worked, other addresses and Prometheus carry on; made-up
+  usernames are counted as `other`. `OpsLoginLimiterTest`: the bucket on a fake clock, remembered credentials expire,
+  usernames are logged on one line.
 - `BulkPollingIntegrationTest`: 12 payments in bulk mode settle through the changes feed over real
   HTTP with **zero** per-payment status calls, across multiple pages.
 - `PendingPaymentStarterTest`: a payment saved without a workflow gets one started, exactly once.
@@ -545,11 +564,11 @@ and the Hibernate schema validation are exercised on every build.
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty), and link each alert to its dashboard panel.
 - Turn off Grafana's anonymous viewing and sign in through your identity provider; set the admin password from a secret.
 - Set the `ProviderSlow` threshold and the histogram buckets from your provider's real latency; the client timeouts (3 s connect, 10 s read) must stay below the 15 s activity timeout.
-- Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC).
+- Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) with MFA, and per-person accounts so the audit trail names a person, not `ops`.
 - Run the app as a database user that may only `INSERT` and `SELECT` on `audit_events` (the table's owner could drop its triggers), ship events to long-term storage, and decide how long to keep them.
 - Refund a late success straight from its reconciliation (today: accept, then refund), and resolve it when the refund settles.
 - Let merchants create and rotate their own API keys from a dashboard (today ops do it through the admin API), and expire keys that haven't been used for months.
-- The rate limit is per app instance: with N instances a merchant gets up to N times its limit. Share it through Redis or enforce it at the API gateway. The same goes for the per-address limit on failed authentications; also limit at the gateway or WAF, which sees addresses before they reach any app instance, and set `trusted-proxies` to your load balancer's addresses. Failed ops (Basic) logins aren't limited yet.
+- The rate limit is per app instance: with N instances a merchant gets up to N times its limit. Share it through Redis or enforce it at the API gateway. The same goes for the per-address limit on failed authentications; also limit at the gateway or WAF, which sees addresses before they reach any app instance, and set `trusted-proxies` to your load balancer's addresses. The limit on wrong ops passwords is per instance too.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start.
 - Raise `unknown-reference-limit` if your provider's reads can lag right after a create (a fresh reference may 404 briefly).
 - For very large change volumes, signal in batches or with `SignalWithStart`, and size `page-size` / `sync-interval` against the provider's rate limit.

@@ -970,7 +970,7 @@
     {
       "type": "row",
       "id": 31,
-      "title": "Merchant API",
+      "title": "Merchant API and ops logins",
       "collapsed": false,
       "panels": [],
       "gridPos": {
@@ -1152,6 +1152,69 @@
       }
     },
     {
+      "type": "timeseries",
+      "id": 35,
+      "title": "Wrong ops passwords, per minute",
+      "description": "HTTP Basic requests (ops or Prometheus account) with a wrong username or password, by username: \"other\" is any name that is not a configured account. throttled (429): refused before the password was checked, because the address sent too many. OpsLoginFailures fires over 3 a minute for 10 minutes. The log has a line per failure with the address.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 39
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (username) (rate(ops_login_failed_total[2m])) * 60",
+          "legendFormat": "{{username}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(ops_login_throttled_total[2m])) * 60",
+          "legendFormat": "throttled (429)",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "axisSoftMax": 5
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "type": "row",
       "id": 13,
       "title": "Provider (it never calls back, so every answer is a call we make)",
@@ -1161,7 +1224,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 39
+        "y": 46
       }
     },
     {
@@ -1177,7 +1240,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 40
+        "y": 47
       },
       "targets": [
         {
@@ -1234,7 +1297,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 40
+        "y": 47
       },
       "targets": [
         {
@@ -1326,7 +1389,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 40
+        "y": 47
       },
       "targets": [
         {
@@ -1398,7 +1461,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 48
+        "y": 55
       }
     },
     {
@@ -1414,7 +1477,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 49
+        "y": 56
       },
       "targets": [
         {
@@ -1471,7 +1534,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 49
+        "y": 56
       },
       "targets": [
         {
@@ -1544,7 +1607,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 57
+        "y": 64
       }
     },
     {
@@ -1560,7 +1623,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 58
+        "y": 65
       },
       "targets": [
         {
@@ -1621,7 +1684,7 @@
         "h": 8,
         "w": 16,
         "x": 8,
-        "y": 58
+        "y": 65
       },
       "targets": [
         {
@@ -1692,7 +1755,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 66
+        "y": 73
       }
     },
     {
@@ -1708,7 +1771,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 67
+        "y": 74
       },
       "targets": [
         {
@@ -1765,7 +1828,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 67
+        "y": 74
       },
       "targets": [
         {
@@ -1823,7 +1886,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 67
+        "y": 74
       },
       "targets": [
         {

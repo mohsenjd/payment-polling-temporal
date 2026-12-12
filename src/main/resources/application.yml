@@ -99,7 +99,15 @@ demo:
     burst: 20                  # failures allowed at once
     max-tracked-addresses: 10000
     known-key-ttl: 10m
-    trusted-proxies: []        # reverse proxies whose X-Forwarded-For is believed, e.g. [10.0.0.0/8]. Empty: ignore it
+    trusted-proxies: []        # reverse proxies whose X-Forwarded-For is believed, e.g. [10.0.0.0/8]. Empty: ignore it.
+                               # Also used by ops-login-limit.
+
+  ops-login-limit:           # per client address, wherever HTTP Basic is accepted: too many wrong passwords → 429 +
+    enabled: true            # Retry-After before the password is checked. Credentials that worked recently still get in.
+    burst: 10                  # wrong passwords allowed at once
+    refill-every: 6s           # then one more every 6 s (10 a minute)
+    max-tracked-addresses: 10000
+    known-ttl: 10m
 
 management:
   endpoints:

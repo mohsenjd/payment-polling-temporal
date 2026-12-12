@@ -185,4 +185,48 @@ class SecurityIntegrationTest {
         assertThat(metric("api_auth_failed_total", "reason=\"missing\"")).isGreaterThanOrEqualTo(10);
         assertThat(metric("api_auth_throttled_total") - throttledBefore).isGreaterThanOrEqualTo(1);
     }
+
+    // --- wrong ops passwords per client address (demo.ops-login-limit: 10 at once, then one every 6 s) ---
+
+    private TestRestTemplate at(String address, String user, String password) {
+        return new TestRestTemplate(new org.springframework.boot.web.client.RestTemplateBuilder().rootUri(http.getRootUri())
+                .defaultHeader("X-Forwarded-For", address)
+                .basicAuthentication(user, password));
+    }
+
+    @Test
+    void anAddressGuessingOpsPasswordsGets429ButTheRealOpsStillGetIn() {
+        String address = "203.0.113.20";
+        var ops = at(address, "ops", "ops-change-me");
+        assertThat(ops.getForEntity(ADMIN, String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        double failedBefore = metric("ops_login_failed_total", "username=\"ops\"");
+        double otherBefore = metric("ops_login_failed_total", "username=\"other\"");
+
+        for (int i = 0; i < 10; i++) {
+            String user = i % 2 == 0 ? "ops" : "admin";
+            assertThat(at(address, user, "guess-" + i).getForEntity(ADMIN, String.class).getStatusCode())
+                    .isEqualTo(HttpStatus.UNAUTHORIZED);
+        }
+        ResponseEntity<String> refused = at(address, "ops", "guess-10").getForEntity(ADMIN, String.class);
+        assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(Integer.parseInt(refused.getHeaders().getFirst(HttpHeaders.RETRY_AFTER))).isBetween(1, 6);
+        assertThat(refused.getBody()).contains("Too many wrong passwords from your address");
+        // The same limit covers support calls on the payment API, and the metrics account.
+        assertThat(at(address, "ops", "guess-11").getForEntity("/api/payments?merchantId=m_sec", String.class)
+                .getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(at(address, "prometheus", "guess-12").getForEntity("/actuator/prometheus", String.class)
+                .getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+
+        // Credentials that worked recently still get in from the limited address; nobody else is held up.
+        assertThat(ops.getForEntity(ADMIN, String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(ops.getForEntity("/api/payments?merchantId=m_sec", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(at("203.0.113.21", "ops", "guess").getForEntity(ADMIN, String.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(metrics().getForEntity("/actuator/prometheus", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        assertThat(metric("ops_login_failed_total", "username=\"ops\"") - failedBefore).isEqualTo(6); // 5 + other address
+        assertThat(metric("ops_login_failed_total", "username=\"other\"") - otherBefore).isEqualTo(5); // "admin"
+        assertThat(metric("ops_login_throttled_total")).isGreaterThanOrEqualTo(3);
+    }
 }
+

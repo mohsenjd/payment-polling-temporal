@@ -446,6 +446,7 @@ const readAuth = () => st.follow ? auth() : {Authorization: 'Bearer ' + SHOP_KEY
 async function checkRec() {
   const res = await fetch(`/api/admin/reconciliations/${st.id}`, {headers: auth()});
   if (res.status === 401 || res.status === 403) { $('recInfo').innerHTML = '<dt>Status</dt><dd style="color:var(--bad)">Wrong ops username or password</dd>'; return; }
+  if (res.status === 429) { $('recInfo').innerHTML = `<dt>Status</dt><dd style="color:var(--bad)">Too many wrong passwords from this address: wait ${esc(res.headers.get('Retry-After') || 'a few')} s</dd>`; return; }
   if (res.status === 404) return;
   const r = await res.json();
   if (r.status !== st.rec) {
