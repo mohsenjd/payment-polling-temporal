@@ -1,11 +1,10 @@
 package com.example.paymentpolling.payment;
 
+import com.example.paymentpolling.audit.Actor;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.UUID;
 import java.util.regex.Pattern;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -16,7 +15,6 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/payments")
 public class PaymentController {
 
-    private static final Logger audit = LoggerFactory.getLogger("audit");
 
     private final PaymentService service;
 
@@ -136,11 +134,7 @@ public class PaymentController {
         if (service.merchantOf(id).filter(m -> mayAccess(caller, m)).isEmpty()) {
             return ResponseEntity.notFound().build();
         }
-        String requestedBy = Callers.describe(caller);
-        var result = service.cancel(id, requestedBy);
-        if (result.outcome() == PaymentService.SignalResult.Outcome.SIGNALLED) {
-            audit.info("{} asked to cancel payment {}", requestedBy, id);
-        }
+        var result = service.cancel(id, Actor.of(caller));
         return answer(result, "Cancellation requested; the provider has the final word. GET the payment for the outcome",
                 "Payment is already final; it can no longer be canceled");
     }

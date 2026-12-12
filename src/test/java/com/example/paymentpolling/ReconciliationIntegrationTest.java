@@ -1,5 +1,7 @@
 package com.example.paymentpolling;
 
+import com.example.paymentpolling.audit.AuditTrail;
+import com.example.paymentpolling.audit.AuditAction;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -48,6 +50,7 @@ import org.springframework.http.HttpStatus;
 class ReconciliationIntegrationTest {
 
     @Autowired TestRestTemplate http;
+    @Autowired AuditTrail audit;
 
     /** The payment API as merchant m_rec (its API key). */
     private TestRestTemplate shop() {
@@ -69,7 +72,14 @@ class ReconciliationIntegrationTest {
         assertThat(post("/api/admin/reconciliations/" + id + "/accept", null).getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
 
         awaitReconciliation(id, ReconciliationStatus.ACCEPTED);
-        assertThat(output).contains("ops accepted the late success of payment " + id); // audit: who decided
+        // Audit: who decided, in the database and in the log.
+        assertThat(audit.find(new AuditTrail.Query(null, id, null, null, null, null), 10, null).items())
+                .singleElement().satisfies(e -> {
+                    assertThat(e.action()).isEqualTo(AuditAction.LATE_SUCCESS_ACCEPTED);
+                    assertThat(e.actor()).isEqualTo("ops");
+                    assertThat(e.merchantId()).isEqualTo("m_rec");
+                });
+        assertThat(output).contains("ops user ops LATE_SUCCESS_ACCEPTED merchant=m_rec payment=" + id);
         var payment = payments.findById(id).orElseThrow();
         assertThat(payment.getStatus()).isEqualTo(PaymentStatus.SUCCEEDED);
         assertThat(payment.getFinalizedBy()).isEqualTo("reconcile-" + id);
@@ -97,6 +107,12 @@ class ReconciliationIntegrationTest {
                 .isEqualTo(HttpStatus.ACCEPTED);
         Reconciliation resolved = awaitReconciliation(id, ReconciliationStatus.RESOLVED);
         assertThat(resolved.getResolutionNote()).isEqualTo("cancelled at provider");
+        // Only the resolve is in the audit trail: the refused accept and blank note changed nothing.
+        assertThat(audit.find(new AuditTrail.Query(null, id, null, null, null, null), 10, null).items())
+                .singleElement().satisfies(e -> {
+                    assertThat(e.action()).isEqualTo(AuditAction.RECONCILIATION_RESOLVED);
+                    assertThat(e.details()).containsEntry("note", "cancelled at provider");
+                });
         assertThat(resolved.getClosedAt()).isNotNull();
         assertThat(payments.findById(id).orElseThrow().getStatus()).isEqualTo(PaymentStatus.EXPIRED);
     }

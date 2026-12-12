@@ -1,5 +1,7 @@
 package com.example.paymentpolling;
 
+import com.example.paymentpolling.audit.AuditTrail;
+import com.example.paymentpolling.audit.AuditAction;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -44,6 +46,7 @@ import org.springframework.http.HttpStatus;
 class DeadLetterAndMetricsIntegrationTest {
 
     @Autowired TestRestTemplate http;
+    @Autowired AuditTrail audit;
 
     /** The payment API as merchant m_dl (its API key). */
     private TestRestTemplate shop() {
@@ -80,6 +83,12 @@ class DeadLetterAndMetricsIntegrationTest {
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(deadLetters.findById(dl.getId()).orElseThrow().getStatus()).isEqualTo(DeadLetterStatus.REPLAYED));
         assertThat(merchant.list()).extracting(MerchantNotification::eventId).containsOnlyOnce(paymentId + ":SUCCEEDED");
+        assertThat(audit.find(new AuditTrail.Query(null, paymentId, null, null, null, null), 10, null).items())
+                .singleElement().satisfies(e -> {
+                    assertThat(e.action()).isEqualTo(AuditAction.DEAD_LETTER_REPLAY_STARTED);
+                    assertThat(e.subjectId()).isEqualTo(dl.getId().toString());
+                    assertThat(e.details()).containsEntry("channel", "MERCHANT_WEBHOOK");
+                });
 
         // closed dead letters can't be replayed or resolved again
         assertThat(ops().postForEntity("/api/admin/dead-letters/" + dl.getId() + "/resolve", Map.of("note", "x"), String.class)
@@ -130,6 +139,8 @@ class DeadLetterAndMetricsIntegrationTest {
         var row = deadLetters.findById(dl.getId()).orElseThrow();
         assertThat(row.getStatus()).isEqualTo(DeadLetterStatus.RESOLVED);
         assertThat(row.getResolutionNote()).isEqualTo("merchant confirmed via support ticket");
+        assertThat(audit.find(new AuditTrail.Query(null, paymentId, null, AuditAction.DEAD_LETTER_RESOLVED, null, null), 10, null)
+                .items()).singleElement().satisfies(e -> assertThat(e.details()).containsEntry("note", "merchant confirmed via support ticket"));
     }
 
     @Test

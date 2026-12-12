@@ -1,5 +1,10 @@
 package com.example.paymentpolling.payment;
 
+import org.springframework.transaction.support.TransactionTemplate;
+import com.example.paymentpolling.audit.AuditTrail;
+import com.example.paymentpolling.audit.AuditEvent;
+import com.example.paymentpolling.audit.AuditAction;
+import com.example.paymentpolling.audit.Actor;
 import com.example.paymentpolling.config.NotificationProperties;
 import com.example.paymentpolling.config.PollingProperties;
 import com.example.paymentpolling.metrics.PaymentMetrics;
@@ -51,10 +56,16 @@ public class PaymentService {
     private final ScheduledExecutorService deadlines = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().name("workflow-start-deadline").daemon().factory());
 
+    private final AuditTrail audit;
+    private final TransactionTemplate tx;
+
     public PaymentService(PaymentRepository payments, WorkflowClient workflowClient, PollingProperties polling,
                           NotificationProperties notifications, PaymentMetrics metrics,
                           @Value("${demo.default-merchant-callback-url}") String defaultCallbackUrl,
-                          @Value("${demo.workflow-start-timeout:3s}") Duration startTimeout) {
+                          @Value("${demo.workflow-start-timeout:3s}") Duration startTimeout,
+                          AuditTrail audit, TransactionTemplate tx) {
+        this.audit = audit;
+        this.tx = tx;
         this.payments = payments;
         this.workflowClient = workflowClient;
         this.polling = polling;
@@ -234,8 +245,16 @@ public class PaymentService {
      * Ask the workflow to cancel the payment at the provider. Asynchronous: the provider decides, and GET shows the
      * outcome (CANCELED, or the status it had already settled at).
      */
-    public SignalResult cancel(UUID id, String requestedBy) {
-        return signalIfPending(id, wf -> wf.cancel(requestedBy));
+    public SignalResult cancel(UUID id, Actor actor) {
+        // The audit event commits only if the signal went out, and the signal only goes out if recording can happen.
+        return tx.execute(s -> {
+            SignalResult result = signalIfPending(id, wf -> wf.cancel(actor.describe()));
+            if (result.outcome() == SignalResult.Outcome.SIGNALLED) {
+                audit.record(AuditEvent.of(actor, AuditAction.PAYMENT_CANCEL_REQUESTED).payment(id)
+                        .merchant(merchantOf(id).orElse(null)));
+            }
+            return result;
+        });
     }
 
     /** Only a PENDING payment has a running workflow to signal; a final one's workflow has completed. */

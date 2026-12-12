@@ -1,5 +1,7 @@
 package com.example.paymentpolling.merchant;
 
+import org.springframework.security.core.Authentication;
+import com.example.paymentpolling.audit.Actor;
 import com.example.paymentpolling.merchant.MerchantKeyService.CreatedKey;
 import com.example.paymentpolling.merchant.MerchantKeyService.KeyView;
 import jakarta.validation.Valid;
@@ -8,12 +10,9 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import java.net.URI;
-import java.security.Principal;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -26,7 +25,6 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/admin/merchants/{merchantId}/keys")
 public class MerchantKeyController {
 
-    private static final Logger audit = LoggerFactory.getLogger("audit");
 
     private final MerchantKeyService keys;
 
@@ -48,10 +46,8 @@ public class MerchantKeyController {
 
     @PostMapping
     public ResponseEntity<CreatedKey> create(@PathVariable String merchantId, @Valid @RequestBody CreateKeyRequest req,
-                                             Principal user) {
-        CreatedKey created = keys.create(merchantId, req.name(), user.getName());
-        audit.info("{} created API key {} ({}, \"{}\") for merchant {}", user.getName(), created.keyInfo().id(),
-                created.keyInfo().prefix(), created.keyInfo().name(), merchantId);
+                                             Authentication user) {
+        CreatedKey created = keys.create(merchantId, req.name(), Actor.of(user));
         return ResponseEntity.created(URI.create("/api/admin/merchants/" + merchantId + "/keys"))
                 .cacheControl(CacheControl.noStore()) // the only time the key is shown: keep it out of caches
                 .body(created);
@@ -60,12 +56,8 @@ public class MerchantKeyController {
     @PostMapping("/{keyId}/revoke")
     public KeyView revoke(@PathVariable String merchantId, @PathVariable UUID keyId,
                           @Valid @RequestBody(required = false) RevokeKeyRequest req,
-                          @RequestParam(defaultValue = "false") boolean force, Principal user) {
+                          @RequestParam(defaultValue = "false") boolean force, Authentication user) {
         Duration grace = Duration.ofMinutes(req == null || req.graceMinutes() == null ? 0 : req.graceMinutes());
-        KeyView key = keys.revoke(merchantId, keyId, grace, req == null ? null : req.reason(), force, user.getName());
-        audit.info("{} revoked API key {} ({}) of merchant {}, effective {}{}{}", user.getName(), keyId, key.prefix(),
-                merchantId, grace.isZero() ? "now" : "in " + grace.toMinutes() + " min (" + key.revokedAt() + ")",
-                force ? ", forced" : "", key.revokeReason() == null ? "" : ": " + key.revokeReason());
-        return key;
+        return keys.revoke(merchantId, keyId, grace, req == null ? null : req.reason(), force, Actor.of(user));
     }
 }

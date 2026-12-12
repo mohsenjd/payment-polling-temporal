@@ -1,5 +1,9 @@
 package com.example.paymentpolling.merchant;
 
+import com.example.paymentpolling.audit.AuditTrail;
+import com.example.paymentpolling.audit.AuditEvent;
+import com.example.paymentpolling.audit.AuditAction;
+import com.example.paymentpolling.audit.Actor;
 import java.security.SecureRandom;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -30,7 +34,10 @@ public class MerchantKeyService {
     private final JdbcClient jdbc;
     private final TransactionTemplate tx;
 
-    public MerchantKeyService(JdbcClient jdbc, TransactionTemplate tx) {
+    private final AuditTrail audit;
+
+    public MerchantKeyService(JdbcClient jdbc, TransactionTemplate tx, AuditTrail audit) {
+        this.audit = audit;
         this.jdbc = jdbc;
         this.tx = tx;
     }
@@ -69,7 +76,8 @@ public class MerchantKeyService {
                 .param(merchantId).query(MerchantKeyService::view).list();
     }
 
-    public CreatedKey create(String merchantId, String name, String createdBy) {
+    public CreatedKey create(String merchantId, String name, Actor actor) {
+        String createdBy = actor.name();
         return tx.execute(s -> {
             requireMerchant(merchantId, true);
             if (activeKeys(merchantId) >= MAX_ACTIVE_KEYS) {
@@ -83,7 +91,10 @@ public class MerchantKeyService {
                             values (?, ?, ?, ?, ?, ?)""")
                     .params(id, merchantId, name.strip(), MerchantDirectory.hash(key), key.substring(0, 11), createdBy)
                     .update();
-            return new CreatedKey(find(merchantId, id), key);
+            KeyView created = find(merchantId, id);
+            audit.record(AuditEvent.of(actor, AuditAction.API_KEY_CREATED).merchant(merchantId).subject(id)
+                    .detail("name", created.name()).detail("prefix", created.prefix())); // never the key
+            return new CreatedKey(created, key);
         });
     }
 
@@ -91,7 +102,8 @@ public class MerchantKeyService {
      * Stops the key working after {@code grace} (zero: now). Refused for the merchant's last working key unless
      * {@code force}: that would lock the merchant out (in an emergency that may be what you want).
      */
-    public KeyView revoke(String merchantId, UUID keyId, Duration grace, String reason, boolean force, String revokedBy) {
+    public KeyView revoke(String merchantId, UUID keyId, Duration grace, String reason, boolean force, Actor actor) {
+        String revokedBy = actor.name();
         return tx.execute(s -> {
             requireMerchant(merchantId, true); // locks the merchant: two revokes can't both see the other key as active
             KeyView key = find(merchantId, keyId);
@@ -108,7 +120,12 @@ public class MerchantKeyService {
                             where id = ? and revoked_at is null""")
                     .params(grace.toSeconds(), revokedBy, reason == null || reason.isBlank() ? null : reason.strip(), keyId)
                     .update();
-            return find(merchantId, keyId);
+            KeyView revoked = find(merchantId, keyId);
+            audit.record(AuditEvent.of(actor, AuditAction.API_KEY_REVOKED).merchant(merchantId).subject(keyId)
+                    .detail("prefix", revoked.prefix()).detail("graceMinutes", grace.toMinutes())
+                    .detail("effectiveAt", revoked.revokedAt().toString()).detail("forced", force ? true : null)
+                    .detail("reason", revoked.revokeReason()));
+            return revoked;
         });
     }
 

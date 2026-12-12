@@ -1,5 +1,12 @@
 package com.example.paymentpolling.reconciliation;
 
+import org.springframework.transaction.support.TransactionTemplate;
+import com.example.paymentpolling.payment.PaymentRepository;
+import com.example.paymentpolling.payment.Payment;
+import com.example.paymentpolling.audit.AuditTrail;
+import com.example.paymentpolling.audit.AuditEvent;
+import com.example.paymentpolling.audit.AuditAction;
+import com.example.paymentpolling.audit.Actor;
 import com.example.paymentpolling.workflow.ReconciliationWorkflow;
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowNotFoundException;
@@ -20,9 +27,17 @@ public class ReconciliationService {
     private final ReconciliationRepository reconciliations;
     private final WorkflowClient client;
 
-    public ReconciliationService(ReconciliationRepository reconciliations, WorkflowClient client) {
+    private final PaymentRepository payments;
+    private final AuditTrail audit;
+    private final TransactionTemplate tx;
+
+    public ReconciliationService(ReconciliationRepository reconciliations, WorkflowClient client, PaymentRepository payments,
+                                 AuditTrail audit, TransactionTemplate tx) {
         this.reconciliations = reconciliations;
         this.client = client;
+        this.payments = payments;
+        this.audit = audit;
+        this.tx = tx;
     }
 
     public List<Reconciliation> list(ReconciliationStatus status) {
@@ -35,24 +50,36 @@ public class ReconciliationService {
     }
 
     /** Keep the sale: the payment becomes SUCCEEDED and customer and merchant are told. Only for a late success. */
-    public void accept(UUID paymentId) {
+    public void accept(UUID paymentId, Actor actor) {
         Reconciliation r = requireNeedsAction(paymentId);
         if (!"SUCCEEDED".equals(r.getProviderStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Only a payment the provider settled can be accepted; provider status is " + r.getProviderStatus()
                             + ". Check with the provider, then resolve it with a note.");
         }
-        signal(paymentId, ReconciliationWorkflow::accept);
+        // Recorded first, in a transaction that commits only if the signal goes out: no event without the action.
+        tx.executeWithoutResult(s -> {
+            audit.record(AuditEvent.of(actor, AuditAction.LATE_SUCCESS_ACCEPTED).payment(paymentId).merchant(merchantOf(paymentId)));
+            signal(paymentId, ReconciliationWorkflow::accept);
+        });
     }
 
     /** Close it with a note, e.g. "refunded at provider, ref re_123". */
-    public void resolve(UUID paymentId, String note) {
+    public void resolve(UUID paymentId, String note, Actor actor) {
         if (note == null || note.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A note saying what was done is required");
         }
         requireNeedsAction(paymentId);
         String cleaned = note.strip();
-        signal(paymentId, wf -> wf.resolve(cleaned));
+        tx.executeWithoutResult(s -> {
+            audit.record(AuditEvent.of(actor, AuditAction.RECONCILIATION_RESOLVED).payment(paymentId)
+                    .merchant(merchantOf(paymentId)).detail("note", cleaned));
+            signal(paymentId, wf -> wf.resolve(cleaned));
+        });
+    }
+
+    private String merchantOf(UUID paymentId) {
+        return payments.findById(paymentId).map(Payment::getMerchantId).orElse(null);
     }
 
     private Reconciliation requireNeedsAction(UUID paymentId) {

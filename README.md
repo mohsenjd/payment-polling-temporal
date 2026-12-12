@@ -196,7 +196,7 @@ curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/merchants/m_123/ke
 - Keys aren't cached: a revoked key gets `401` on its next request.
 - Revoking a merchant's last working key is refused (`409`), because it would lock the merchant out; pass
   `?force=true` in an emergency (leaked key, suspended merchant). At most 5 active keys per merchant.
-- Every create and revoke is logged to `audit` with who did it; the key itself never is.
+- Every create and revoke is recorded in the [audit trail](#audit-trail) with who did it; the key itself never is.
 
 **Rate limit.** Each merchant may send bursts of up to 50 requests to the payment API, then 20 per second on
 average (`demo.rate-limit`, with per-merchant overrides). Over it, the answer is `429` with `Retry-After` (seconds)
@@ -205,7 +205,7 @@ merchant (`api_rate_limited_total`), and `MerchantRateLimited` alerts when a mer
 straight, which usually means a retry loop that ignores `Retry-After`.
 
 **Ops** use HTTP Basic on `/api/admin/**` and `/actuator/**`, and may also read any payment, call check-now and
-cancel or refund it (support; cancels and refunds are logged to `audit`), but not create payments. Accounts come from `demo.security`:
+cancel or refund it (support; cancels and refunds are recorded in the [audit trail](#audit-trail)), but not create payments. Accounts come from `demo.security`:
 
 | Account | Demo password | May use |
 |---|---|---|
@@ -214,8 +214,8 @@ cancel or refund it (support; cancels and refunds are logged to `audit`), but no
 
 `/actuator/health` and `/actuator/info` stay open for load balancers and probes, and so do the two fakes and the
 demo page. No session cookie is issued, so every call carries its credentials; CSRF
-protection is off for that reason. Every admin decision (accept, resolve, replay) is logged to the `audit`
-logger with the user who made it. The app logs a warning at startup while a demo password is in use.
+protection is off for that reason. Every admin decision (accept, resolve, replay) is recorded in the
+[audit trail](#audit-trail) with the user who made it. The app logs a warning at startup while a demo password is in use.
 
 ## Metrics and alerts
 
@@ -274,6 +274,36 @@ The dashboard is provisioned from `ops/grafana/dashboards/payments.json`, with t
 `ops/grafana/provisioning`. Edit the JSON, not the UI: Grafana reloads the file within 10 s and doesn't
 save UI edits, so the dashboard stays reviewed in git. `DeadLetterAndMetricsIntegrationTest` checks that
 every metric it queries is one the app exports, so renaming a metric can't silently empty a panel.
+
+## Audit trail
+
+Every action someone takes on purpose is recorded in `audit_events` (migration V11):
+
+| Action | By |
+|---|---|
+| `PAYMENT_CANCEL_REQUESTED`, `REFUND_REQUESTED` | merchant or ops (support) |
+| `LATE_SUCCESS_ACCEPTED`, `RECONCILIATION_RESOLVED` | ops |
+| `DEAD_LETTER_REPLAY_STARTED`, `DEAD_LETTER_RESOLVED` | ops |
+| `API_KEY_CREATED`, `API_KEY_REVOKED` | ops |
+
+Each event has who (`actorType` `OPS`/`MERCHANT`, `actor`), when, which merchant, payment, refund, dead letter or key,
+and details: amount and reason, a resolution note, a revocation's grace period. Never an API key.
+
+```bash
+curl -s -u ops:ops-change-me 'localhost:8080/api/admin/audit?merchantId=m_123'                  # newest first
+curl -s -u ops:ops-change-me 'localhost:8080/api/admin/audit?paymentId=<id>'
+curl -s -u ops:ops-change-me 'localhost:8080/api/admin/audit?actor=ops&action=API_KEY_REVOKED&from=2026-12-01T00:00:00Z&limit=20'
+```
+
+Filters combine; `limit` is 1–200 (default 50), and `nextCursor` goes back as `cursor` for the next page.
+
+- **Recorded if and only if it happened.** The event is written in the action's own database transaction, so a
+  refused or failed action leaves none. Where the action is a Temporal signal or workflow start (accept, resolve,
+  replay), the event is written first and the transaction commits only if the signal went out. `AuditTrail.record`
+  refuses to run outside a transaction, so new code can't forget.
+- **Append-only.** Database triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` on the table, whoever asks.
+- **Also in the log.** Each event is logged to the `audit` logger once it has committed, e.g.
+  `merchant m_123 REFUND_REQUESTED merchant=m_123 payment=… refund=… {amount=1.00, currency=EUR, reason=…}`.
 
 ## Dead letters
 
@@ -369,7 +399,7 @@ curl -s -H "$KEY" localhost:8080/api/payments/<id>/refunds   # all of them: refu
 What's left = paid − refunded − pending. A `FAILED` refund moved no money, so its amount can be refunded again.
 The check and the insert happen with the payment row locked (`SELECT … FOR UPDATE`), so concurrent refunds can't
 together refund more than was paid; the provider enforces the same limit on its side. The payment stays
-`SUCCEEDED`: it was paid. Merchants refund their own payments, ops any; every refund is logged to `audit` with who asked.
+`SUCCEEDED`: it was paid. Merchants refund their own payments, ops any; every refund is recorded in the [audit trail](#audit-trail) with who asked.
 
 The refund workflow has no deadline, unlike payment polling: nobody is waiting at a checkout, and an unanswered
 refund must not be guessed at. Sending retries through provider outages; a refusal (e.g. over the limit) is
@@ -416,6 +446,10 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   workflow logic changes.
 - `PspSyncWorkflowTest`: the bulk sync reads every page, then moves the watermark (with overlap);
   a failed pass leaves the watermark in place so nothing is skipped; continue-as-new carries state.
+- `AuditTrailIntegrationTest`: refunds, cancels and key changes are recorded with who and what (idempotent replays
+  and refused actions aren't, keys never are); filters and cursor paging; ops-only; an event rolls back with its
+  action and can't be written outside a transaction; the table refuses update, delete and truncate. The
+  reconciliation and dead-letter tests check their events too.
 - `MerchantKeysIntegrationTest`: rotating a key without downtime (both keys work, the old one keeps working through
   its grace period, a revoked key fails on the next request, the last working key can't be revoked without
   `force`), ops-only and validated, at most 5 keys; a merchant over its limit gets `429` with an honest
@@ -488,7 +522,8 @@ and the Hibernate schema validation are exercised on every build.
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty), and link each alert to its dashboard panel.
 - Turn off Grafana's anonymous viewing and sign in through your identity provider; set the admin password from a secret.
 - Record provider call times as a histogram (`management.metrics.distribution.percentiles-histogram.http.client.requests`) to graph p95/p99 latency, not just the average and maximum.
-- Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) and record who made each decision in the database, not just the log.
+- Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC).
+- Run the app as a database user that may only `INSERT` and `SELECT` on `audit_events` (the table's owner could drop its triggers), ship events to long-term storage, and decide how long to keep them.
 - Refund a late success straight from its reconciliation (today: accept, then refund), and resolve it when the refund settles.
 - Let merchants create and rotate their own API keys from a dashboard (today ops do it through the admin API), and expire keys that haven't been used for months.
 - The rate limit is per app instance: with N instances a merchant gets up to N times its limit. Share it through Redis or enforce it at the API gateway; also limit requests with an unknown key per client IP, since each one costs a database lookup.

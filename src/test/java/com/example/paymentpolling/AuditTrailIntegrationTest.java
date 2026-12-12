@@ -1,0 +1,174 @@
+package com.example.paymentpolling;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+
+import com.example.paymentpolling.audit.Actor;
+import com.example.paymentpolling.audit.AuditAction;
+import com.example.paymentpolling.audit.AuditEvent;
+import com.example.paymentpolling.audit.AuditTrail;
+import com.example.paymentpolling.payment.PaymentRepository;
+import com.example.paymentpolling.payment.PaymentStatus;
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/** The audit trail: what gets recorded, with whom and what; that it's queryable, transactional and append-only. */
+@Import(TestcontainersConfiguration.class)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT, properties = {
+        "server.port=18084",                              // same settings as RefundIntegrationTest: one shared app
+        "spring.temporal.test-server.enabled=true",
+        "demo.psp.fake-error-rate=0",
+        "demo.psp.fake-success-rate=1.0",
+        "demo.psp.fake-settle-min=0s",
+        "demo.psp.fake-settle-max=0s",
+        "demo.psp.fake-refund-settle-min=0s",
+        "demo.psp.fake-refund-settle-max=0s",
+        "demo.merchant.fake-failure-rate=0",
+        "demo.polling.initial-interval=200ms",
+})
+class AuditTrailIntegrationTest {
+
+    @Autowired TestRestTemplate http;
+    @Autowired PaymentRepository payments;
+    @Autowired AuditTrail trail;
+    @Autowired JdbcClient jdbc;
+    @Autowired TransactionTemplate tx;
+
+    private TestRestTemplate shop() {
+        return TestMerchants.as(http, "m_audit");
+    }
+
+    private TestRestTemplate ops() {
+        return http.withBasicAuth("ops", "ops-change-me");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void refundsCancelsAndKeyChangesAreRecordedWithWhoAndWhat() {
+        UUID paid = create("30.00");
+        await().atMost(Duration.ofSeconds(30)).until(() -> payments.findById(paid).orElseThrow().getStatus() == PaymentStatus.SUCCEEDED);
+        var headers = new HttpHeaders();
+        headers.set("Idempotency-Key", "audit-refund-1");
+        var body = new HttpEntity<>(Map.of("amount", 12, "reason", "damaged"), headers);
+        UUID refundId = UUID.fromString((String) shop().postForObject("/api/payments/" + paid + "/refunds", body, Map.class).get("id"));
+        shop().postForObject("/api/payments/" + paid + "/refunds", body, Map.class); // idempotent replay: not a new action
+        ops().postForObject("/api/payments/" + paid + "/refunds", Map.of("amount", 1), Map.class);
+
+        UUID pending = create("40.99"); // never settles
+        assertThat(shop().postForEntity("/api/payments/" + pending + "/cancel", null, Map.class).getStatusCode())
+                .isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(shop().postForEntity("/api/payments/" + paid + "/cancel", null, Map.class).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT); // refused: nothing happened, nothing recorded
+
+        String keys = "/api/admin/merchants/m_audit/keys";
+        String keyId = (String) ((Map<?, ?>) ops().postForObject(keys, Map.of("name", "Second"), Map.class).get("keyInfo")).get("id");
+        String newKey = (String) ops().postForObject(keys, Map.of("name", "Third"), Map.class).get("key");
+        ops().postForObject(keys + "/" + keyId + "/revoke", Map.of("graceMinutes", 30, "reason", "rotation"), Map.class);
+
+        List<Map<String, Object>> events = audit("merchantId=m_audit");
+        assertThat(events).extracting(e -> e.get("action")).containsExactly( // newest first
+                "API_KEY_REVOKED", "API_KEY_CREATED", "API_KEY_CREATED", "PAYMENT_CANCEL_REQUESTED", "REFUND_REQUESTED", "REFUND_REQUESTED");
+
+        Map<String, Object> merchantRefund = events.get(5);
+        assertThat(merchantRefund).containsEntry("actorType", "MERCHANT").containsEntry("actor", "m_audit")
+                .containsEntry("paymentId", paid.toString()).containsEntry("refundId", refundId.toString());
+        assertThat(merchantRefund.get("details")).isEqualTo(Map.of("amount", "12.00", "currency", "EUR", "reason", "damaged"));
+        assertThat(events.get(4)).containsEntry("actorType", "OPS").containsEntry("actor", "ops");
+        assertThat(events.get(3)).containsEntry("actor", "m_audit").containsEntry("paymentId", pending.toString());
+        assertThat(events.get(0)).containsEntry("subjectId", keyId);
+        assertThat((Map<String, Object>) events.get(0).get("details")).containsEntry("graceMinutes", 30).containsEntry("reason", "rotation");
+        assertThat(events.toString()).doesNotContain(newKey); // the key itself is never recorded
+
+        // Filters combine.
+        assertThat(audit("paymentId=" + paid)).hasSize(2);
+        assertThat(audit("merchantId=m_audit&actor=ops")).extracting(e -> e.get("action"))
+                .containsExactly("API_KEY_REVOKED", "API_KEY_CREATED", "API_KEY_CREATED", "REFUND_REQUESTED");
+        assertThat(audit("merchantId=m_audit&action=PAYMENT_CANCEL_REQUESTED")).hasSize(1);
+        assertThat(audit("merchantId=m_audit&from=" + Instant.now().plusSeconds(60))).isEmpty();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void pagesNewestFirstWithACursor() {
+        Actor actor = new Actor(Actor.Type.OPS, "pager");
+        for (int i = 0; i < 5; i++) {
+            int n = i;
+            tx.executeWithoutResult(s -> trail.record(AuditEvent.of(actor, AuditAction.DEAD_LETTER_RESOLVED)
+                    .merchant("m_audit_paging").detail("n", n)));
+        }
+        Map<?, ?> first = ops().getForObject("/api/admin/audit?merchantId=m_audit_paging&limit=2", Map.class);
+        Map<?, ?> second = ops().getForObject("/api/admin/audit?merchantId=m_audit_paging&limit=2&cursor=" + first.get("nextCursor"), Map.class);
+        Map<?, ?> third = ops().getForObject("/api/admin/audit?merchantId=m_audit_paging&limit=2&cursor=" + second.get("nextCursor"), Map.class);
+        assertThat(List.of(first, second, third)).flatExtracting(p -> ((List<Map<String, Map<String, Object>>>) p.get("items")).stream()
+                .map(e -> e.get("details").get("n")).toList()).containsExactly(4, 3, 2, 1, 0);
+        assertThat(third.get("nextCursor")).isNull();
+
+        assertThat(ops().getForEntity("/api/admin/audit?cursor=nonsense", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(ops().getForEntity("/api/admin/audit?limit=500", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(ops().getForEntity("/api/admin/audit?action=DELETED_EVERYTHING", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    void onlyOpsMayReadTheTrail() {
+        assertThat(http.getForEntity("/api/admin/audit", String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(shop().getForEntity("/api/admin/audit", String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(http.withBasicAuth("prometheus", "metrics-change-me").getForEntity("/api/admin/audit", String.class)
+                .getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    void anEventIsRecordedOnlyWithItsActionsTransaction() {
+        Actor actor = new Actor(Actor.Type.OPS, "rollback-check");
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> {
+            trail.record(AuditEvent.of(actor, AuditAction.LATE_SUCCESS_ACCEPTED).merchant("m_audit_tx"));
+            throw new IllegalStateException("the action failed after recording");
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(audit("merchantId=m_audit_tx")).isEmpty();
+
+        // Outside a transaction it refuses, so it can't be called where the action isn't covered.
+        assertThatThrownBy(() -> trail.record(AuditEvent.of(actor, AuditAction.LATE_SUCCESS_ACCEPTED)))
+                .isInstanceOf(IllegalTransactionStateException.class);
+    }
+
+    @Test
+    void theTableIsAppendOnly() {
+        tx.executeWithoutResult(s -> trail.record(AuditEvent.of(new Actor(Actor.Type.OPS, "x"), AuditAction.DEAD_LETTER_RESOLVED)
+                .merchant("m_audit_ro")));
+        for (String sql : List.of("update audit_events set actor = 'someone else' where merchant_id = 'm_audit_ro'",
+                "delete from audit_events where merchant_id = 'm_audit_ro'",
+                "truncate audit_events")) {
+            assertThatThrownBy(() -> jdbc.sql(sql).update()).hasMessageContaining("audit_events is append-only");
+        }
+        assertThat(audit("merchantId=m_audit_ro")).singleElement().satisfies(e -> assertThat(e.get("actor")).isEqualTo("x"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> audit(String query) {
+        var page = ops().getForEntity("/api/admin/audit?" + query, Map.class);
+        assertThat(page.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return (List<Map<String, Object>>) page.getBody().get("items");
+    }
+
+    private UUID create(String amount) {
+        var res = shop().postForEntity("/api/payments", Map.of("amount", new BigDecimal(amount), "currency", "EUR",
+                "customerEmail", "buyer@example.com"), Map.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        return UUID.fromString((String) res.getBody().get("id"));
+    }
+}

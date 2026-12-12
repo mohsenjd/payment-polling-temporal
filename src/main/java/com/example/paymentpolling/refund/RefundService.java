@@ -1,5 +1,9 @@
 package com.example.paymentpolling.refund;
 
+import com.example.paymentpolling.audit.AuditTrail;
+import com.example.paymentpolling.audit.AuditEvent;
+import com.example.paymentpolling.audit.AuditAction;
+import com.example.paymentpolling.audit.Actor;
 import com.example.paymentpolling.config.NotificationProperties;
 import com.example.paymentpolling.config.PollingProperties;
 import com.example.paymentpolling.metrics.PaymentMetrics;
@@ -45,9 +49,12 @@ public class RefundService {
     private final NotificationProperties notifications;
     private final PaymentMetrics metrics;
 
+    private final AuditTrail audit;
+
     public RefundService(RefundRepository refunds, PaymentRepository payments, TransactionTemplate tx,
                          WorkflowClient workflowClient, PollingProperties polling, NotificationProperties notifications,
-                         PaymentMetrics metrics) {
+                         PaymentMetrics metrics, AuditTrail audit) {
+        this.audit = audit;
         this.refunds = refunds;
         this.payments = payments;
         this.tx = tx;
@@ -94,7 +101,8 @@ public class RefundService {
      * @throws ResponseStatusException 404 unknown payment, 409 not refundable (not SUCCEEDED, or nothing left),
      *                                 422 amount above what's left
      */
-    public CreateResult create(UUID paymentId, RefundRequest req, String idempotencyKey, String requestedBy) {
+    public CreateResult create(UUID paymentId, RefundRequest req, String idempotencyKey, Actor actor) {
+        String requestedBy = actor.describe();
         String reason = req.reason() == null || req.reason().isBlank() ? null : req.reason().trim();
         String hash = idempotencyKey == null ? null : requestHash(req.amount(), reason);
 
@@ -128,6 +136,9 @@ public class RefundService {
             }
             Refund refund = refunds.save(new Refund(paymentId, payment.getMerchantId(), amount, payment.getCurrency(),
                     reason, requestedBy, idempotencyKey, hash));
+            audit.record(AuditEvent.of(actor, AuditAction.REFUND_REQUESTED).merchant(payment.getMerchantId())
+                    .payment(paymentId).refund(refund.getId())
+                    .detail("amount", amount.toPlainString()).detail("currency", payment.getCurrency()).detail("reason", reason));
             return new CreateResult(refund, false);
         });
 

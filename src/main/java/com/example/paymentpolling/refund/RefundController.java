@@ -1,13 +1,12 @@
 package com.example.paymentpolling.refund;
 
+import com.example.paymentpolling.audit.Actor;
 import com.example.paymentpolling.payment.Callers;
 import com.example.paymentpolling.payment.PaymentController;
 import com.example.paymentpolling.payment.PaymentService;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.UUID;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -22,13 +21,12 @@ import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Refunds of a payment. Merchants refund their own payments, ops (support) any; another merchant's payment is a 404.
- * Every refund request is logged to {@code audit}.
+ * Every refund request is recorded in the audit trail.
  */
 @RestController
 @RequestMapping("/api/payments/{paymentId}/refunds")
 public class RefundController {
 
-    private static final Logger audit = LoggerFactory.getLogger("audit");
 
     private final RefundService refunds;
     private final PaymentService payments;
@@ -50,13 +48,9 @@ public class RefundController {
                                              Authentication caller) {
         requireAccess(paymentId, caller);
         PaymentController.requireValidIdempotencyKey(idempotencyKey);
-        String requestedBy = Callers.describe(caller);
-        var result = refunds.create(paymentId, request == null ? new RefundRequest(null, null) : request, idempotencyKey, requestedBy);
+        var result = refunds.create(paymentId, request == null ? new RefundRequest(null, null) : request, idempotencyKey,
+                Actor.of(caller));
         Refund refund = result.refund();
-        if (!result.replayed()) {
-            audit.info("{} requested refund {} of {} {} for payment {}", requestedBy, refund.getId(),
-                    refund.getAmount().toPlainString(), refund.getCurrency(), paymentId);
-        }
         var response = ResponseEntity.created(URI.create("/api/payments/" + paymentId + "/refunds/" + refund.getId()));
         if (result.replayed()) {
             response.header(PaymentController.IDEMPOTENT_REPLAYED, "true");

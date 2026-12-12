@@ -19,6 +19,6 @@ public final class Callers {
 
     /** For reasons and the audit log: "merchant m_123" or "ops user ops". */
     public static String describe(Authentication caller) {
-        return (isOps(caller) ? "ops user " : "merchant ") + caller.getName();
+        return com.example.paymentpolling.audit.Actor.of(caller).describe();
     }
 }

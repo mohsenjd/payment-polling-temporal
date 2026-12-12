@@ -2,7 +2,7 @@
 insert into merchants (id, name)
 select id, 'Test ' || id
 from (values ('m_it'), ('m_other'), ('m_bulk'), ('m_dl'), ('m_rec'), ('m_sec'), ('m_list'), ('m_ref'),
-             ('m_keys'), ('m_keys2'), ('m_rl')) as t(id);
+             ('m_keys'), ('m_keys2'), ('m_rl'), ('m_audit')) as t(id);
 
 insert into merchant_api_keys (id, merchant_id, name, key_hash, key_prefix, created_by)
 select gen_random_uuid(), id, 'Test key', encode(sha256(convert_to('test-key-' || id, 'UTF8')), 'hex'),
