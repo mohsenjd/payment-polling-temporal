@@ -29,6 +29,19 @@ groups:
           summary: "Oldest pending payment is {{ $value | humanizeDuration }} old"
           description: "Workflows are not finalizing payments: check Temporal, workers and PendingPaymentStarter logs."
 
+      - alert: ProviderSlow
+        # p95 per endpoint, from the http.client.requests histogram (buckets in application.yml include 5s).
+        # Slow calls eat into the 15 s activity timeout and the provider rate limit, and delay every payment.
+        expr: |
+          histogram_quantile(0.95, sum by (le, uri) (rate(http_client_requests_seconds_bucket{uri=~".*/(payments|refunds).*"}[5m]))) > 5
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Provider {{ $labels.uri }} is slow: p95 {{ $value | humanizeDuration }}"
+          description: >-
+            Calls give up after 13 s and the activities after 15 s, so a few more seconds turn into timeouts and retries.
+            Check the provider's status page, and the Provider row of the Payments dashboard.
+
       - alert: MerchantRateLimited
         # A merchant refused for 10 minutes straight is usually a broken integration (a retry loop), or a merchant
         # that has outgrown its limit. Either way someone should talk to them.

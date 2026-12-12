@@ -232,7 +232,7 @@ scrapes them every 5 s:
 | `notifications_attempts_total{channel,outcome}` | Email and webhook delivery attempts, including failed ones that will be retried |
 | `dead_letters_open{channel}`, `dead_letters_recorded_total`, `dead_letters_replays_total{outcome}` | Notifications that gave up, and what happened to them |
 | `psp_sync_pages_total`, `psp_sync_changes_total`, `psp_sync_signalled_total` | Bulk-mode feed activity |
-| `http_client_requests_seconds{uri,outcome}` | Every provider and merchant call, timed by Spring automatically |
+| `http_client_requests_seconds{uri,status,outcome}` | Every provider and merchant call, timed by Spring, as a histogram (buckets from 25 ms to 15 s, set in `application.yml`) for p50/p95/p99 per endpoint |
 | `temporal_*` | Temporal SDK: workflow/activity latency, failures, task slots, schedule-to-start (worker saturation) |
 
 Business metrics are recorded in activities and application code, never in workflow code:
@@ -249,6 +249,7 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `PaymentsExpiring` | a payment expired without a final provider status in the last 15 min (reconciliation starts automatically) |
 | `PaymentNeedsReconciliation` | an expired payment needs a person: the provider settled it late, or still has no final status |
 | `ProviderErrorRateHigh` | more than 25 % of provider calls fail for 5 min: 5xx, 408, 429 or no response. A 404, 409 or 422 is the provider answering, not failing |
+| `ProviderSlow` | a provider endpoint's p95 call time is above 5 s for 10 min |
 | `MerchantRateLimited` | a merchant has been refused by its rate limit (more than 1 request/min) for 10 min |
 | `RefundTakingLong` | the oldest pending refund is older than 30 min (refunds have no deadline; set this to your provider's) |
 
@@ -264,7 +265,7 @@ what to look for. Top to bottom:
   and refused requests per merchant.
 - **Payments**: created and finalized per minute by outcome, time to a final status (p50/p95/p99), and outcomes in
   the selected time range.
-- **Provider**: calls per second by endpoint and status, average and slowest call time, and the bulk changes feed.
+- **Provider**: calls per second by endpoint and status, call time (p95 per endpoint, p50 and p99 overall, with the 5 s alert line), and the bulk changes feed.
 - **Notifications**: email and webhook attempts (failures here are retries, not lost messages) and dead letters.
 - **Reconciliation**: outcomes, and expired payments waiting for a person.
 - **Temporal workers**: how long activities wait for a worker (saturation, or the provider rate limit), busy task
@@ -521,7 +522,7 @@ and the Hibernate schema validation are exercised on every build.
   the provider's daily settlement report, which catches what status checks can't (e.g. later chargebacks).
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty), and link each alert to its dashboard panel.
 - Turn off Grafana's anonymous viewing and sign in through your identity provider; set the admin password from a secret.
-- Record provider call times as a histogram (`management.metrics.distribution.percentiles-histogram.http.client.requests`) to graph p95/p99 latency, not just the average and maximum.
+- Set the `ProviderSlow` threshold and the histogram buckets from your provider's real latency; the client timeouts (3 s connect, 10 s read) must stay below the 15 s activity timeout.
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC).
 - Run the app as a database user that may only `INSERT` and `SELECT` on `audit_events` (the table's owner could drop its triggers), ship events to long-term storage, and decide how long to keep them.
 - Refund a late success straight from its reconciliation (today: accept, then refund), and resolve it when the refund settles.

@@ -161,6 +161,7 @@ class DeadLetterAndMetricsIntegrationTest {
                     .contains("dead_letters_recorded_total")
                     .contains("notifications_attempts_total")
                     .contains("http_client_requests_seconds_count")   // provider + merchant calls
+                    .containsPattern("http_client_requests_seconds_bucket\\{[^}]*uri=\"/fake-psp/payments[^\"]*\",le=\"5\\.0\"}") // histogram
                     .contains("temporal_");                           // Temporal SDK metrics
         });
     }

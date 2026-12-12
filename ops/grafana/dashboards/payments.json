@@ -1161,8 +1161,8 @@
     {
       "type": "timeseries",
       "id": 15,
-      "title": "Provider call time",
-      "description": "Average and slowest call per endpoint. A rising average eats into the activity timeouts (15 s per call).",
+      "title": "Provider call time (p50 / p95 / p99)",
+      "description": "How long provider calls take. p95 per endpoint; p50 and p99 across all of them. ProviderSlow fires when an endpoint's p95 stays above 5 s (red line) for 10 minutes. Calls give up after 3 s to connect plus 10 s to read; the activity timeout is 15 s.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1179,8 +1179,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (uri) (rate(http_client_requests_seconds_sum{uri=~\".*/(payments|refunds).*\"}[2m])) / sum by (uri) (rate(http_client_requests_seconds_count{uri=~\".*/(payments|refunds).*\"}[2m]))",
-          "legendFormat": "avg {{uri}}",
+          "expr": "histogram_quantile(0.95, sum by (le, uri) (rate(http_client_requests_seconds_bucket{uri=~\".*/(payments|refunds).*\"}[5m])))",
+          "legendFormat": "p95 {{uri}}",
           "refId": "A"
         },
         {
@@ -1188,9 +1188,18 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (uri) (http_client_requests_seconds_max{uri=~\".*/(payments|refunds).*\"})",
-          "legendFormat": "max {{uri}}",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(http_client_requests_seconds_bucket{uri=~\".*/(payments|refunds).*\"}[5m])))",
+          "legendFormat": "p50 all",
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_client_requests_seconds_bucket{uri=~\".*/(payments|refunds).*\"}[5m])))",
+          "legendFormat": "p99 all",
+          "refId": "C"
         }
       ],
       "fieldConfig": {
@@ -1204,10 +1213,27 @@
             "stacking": {
               "mode": "none",
               "group": "A"
-            }
+            },
+            "thresholdsStyle": {
+              "mode": "line"
+            },
+            "axisSoftMax": 1
           },
           "color": {
             "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 5
+              }
+            ]
           }
         },
         "overrides": []

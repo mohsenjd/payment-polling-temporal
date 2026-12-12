@@ -101,6 +101,11 @@ management:
   metrics:
     tags:
       application: ${spring.application.name}
+    distribution:
+      # Provider and webhook call times as a histogram, for p50/p95/p99 per endpoint. Fixed buckets instead of the
+      # default ~70: 5s is exact for ProviderSlow; 15s is the activity timeout (the client's own read timeout is 10s).
+      slo:
+        http.client.requests: 25ms,50ms,100ms,250ms,500ms,1s,2500ms,5s,10s,15s
   health:
     mail:
       enabled: false           # SMTP is optional in this demo (email mode "log" needs no mail server)

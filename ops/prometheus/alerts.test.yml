@@ -59,6 +59,59 @@ tests:
               summary: Oldest pending payment is 22m 0s old
               description: "Workflows are not finalizing payments: check Temporal, workers and PendingPaymentStarter logs."
 
+  - name: a provider endpoint with p95 over 5 s for 10 minutes warns; fast endpoints and webhooks don't
+    interval: 1m
+    input_series:
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments/{reference}", le="0.5"}'
+        values: '0+10x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments/{reference}", le="1.0"}'
+        values: '0+20x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments/{reference}", le="2.5"}'
+        values: '0+40x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments/{reference}", le="5.0"}'
+        values: '0+50x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments/{reference}", le="10.0"}'
+        values: '0+100x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments/{reference}", le="+Inf"}'
+        values: '0+100x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments", le="0.5"}'
+        values: '0+90x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments", le="1.0"}'
+        values: '0+98x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments", le="2.5"}'
+        values: '0+100x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments", le="5.0"}'
+        values: '0+100x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments", le="10.0"}'
+        values: '0+100x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-psp/payments", le="+Inf"}'
+        values: '0+100x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-merchant/webhook", le="0.5"}'
+        values: '0+0x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-merchant/webhook", le="1.0"}'
+        values: '0+0x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-merchant/webhook", le="2.5"}'
+        values: '0+0x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-merchant/webhook", le="5.0"}'
+        values: '0+0x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-merchant/webhook", le="10.0"}'
+        values: '0+0x20'
+      - series: 'http_client_requests_seconds_bucket{uri="/fake-merchant/webhook", le="+Inf"}'
+        values: '0+100x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ProviderSlow
+        exp_alerts: []          # slow, but not for 10m yet (and the rate needs a few minutes of data)
+      - eval_time: 18m
+        alertname: ProviderSlow
+        exp_alerts:
+          - exp_labels: { severity: warning, uri: "/fake-psp/payments/{reference}" }
+            exp_annotations:
+              summary: "Provider /fake-psp/payments/{reference} is slow: p95 9.5s"
+              description: >-
+                Calls give up after 13 s and the activities after 15 s, so a few more seconds turn into timeouts and retries.
+                Check the provider's status page, and the Provider row of the Payments dashboard.
+
   - name: a merchant over its rate limit for 10 minutes warns; a short burst doesn't
     interval: 1m
     input_series:
