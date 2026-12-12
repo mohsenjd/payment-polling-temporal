@@ -166,7 +166,8 @@ Things to try:
 **Merchants** call the payment API (`/api/payments/**`) with `Authorization: Bearer <api key>`. The merchant is the
 key's owner: `merchantId` in the request body is optional, and must match the key if sent (`403` otherwise). A
 merchant sees only its own payments; anyone else's is a `404`, so it can't even tell which ids exist. Keys live in the
-`merchants` table as SHA-256 hashes only (migration V7). Demo merchants, with publicly known keys:
+`merchant_api_keys` table as SHA-256 hashes only (migration V10); a merchant may have several. Demo merchants, with
+publicly known keys:
 
 | Merchant | API key |
 |---|---|
@@ -174,15 +175,41 @@ merchant sees only its own payments; anyone else's is a `404`, so it can't even 
 | `m_demo` | `demo-key-m_demo` |
 | `m_northwind` (the demo page's shop) | `demo-key-m_northwind` |
 
-To add a merchant: generate a long random key, give it to the merchant once, and store only its hash:
-`insert into merchants (id, name, api_key_hash) values ('m_x', 'X', '<printf %s KEY | shasum -a 256>')`.
+To add a merchant: `insert into merchants (id, name) values ('m_x', 'X')`, then create its first key through the
+admin API below.
+
+**Rotating a key without downtime.** Ops create a new key, give it to the merchant, and revoke the old one once the
+merchant has switched, at once or after a grace period:
+
+```bash
+curl -s -u ops:ops-change-me localhost:8080/api/admin/merchants/m_123/keys          # keys: name, prefix, last used, revoked
+curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/merchants/m_123/keys \
+  -H 'Content-Type: application/json' -d '{"name":"Rotation December"}'           # 201: {"key":"pk_…"} shown this once
+curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/merchants/m_123/keys/<keyId>/revoke \
+  -H 'Content-Type: application/json' -d '{"graceMinutes":1440,"reason":"routine rotation"}'
+```
+
+- The new key (`pk_` + 256 random bits) is returned once, with `Cache-Control: no-store`; only its hash and its first
+  11 characters (`prefix`, to tell keys apart) are kept.
+- Both keys work until the old one's revocation takes effect (`graceMinutes`, 0 by default, at most 7 days).
+  `lastUsedAt` (updated at most once a minute) shows whether the merchant still uses the old key.
+- Keys aren't cached: a revoked key gets `401` on its next request.
+- Revoking a merchant's last working key is refused (`409`), because it would lock the merchant out; pass
+  `?force=true` in an emergency (leaked key, suspended merchant). At most 5 active keys per merchant.
+- Every create and revoke is logged to `audit` with who did it; the key itself never is.
+
+**Rate limit.** Each merchant may send bursts of up to 50 requests to the payment API, then 20 per second on
+average (`demo.rate-limit`, with per-merchant overrides). Over it, the answer is `429` with `Retry-After` (seconds)
+and a detail naming the limit, before any work is done. Ops calls aren't limited. Refused requests are counted per
+merchant (`api_rate_limited_total`), and `MerchantRateLimited` alerts when a merchant is refused for 10 minutes
+straight, which usually means a retry loop that ignores `Retry-After`.
 
 **Ops** use HTTP Basic on `/api/admin/**` and `/actuator/**`, and may also read any payment, call check-now and
 cancel or refund it (support; cancels and refunds are logged to `audit`), but not create payments. Accounts come from `demo.security`:
 
 | Account | Demo password | May use |
 |---|---|---|
-| `ops` | `ops-change-me` | admin API (dead letters, reconciliations) and every actuator endpoint |
+| `ops` | `ops-change-me` | admin API (dead letters, reconciliations, merchant keys) and every actuator endpoint |
 | `prometheus` | `metrics-change-me` | `/actuator/prometheus` only; `ops/prometheus/prometheus.yml` scrapes with it |
 
 `/actuator/health` and `/actuator/info` stay open for load balancers and probes, and so do the two fakes and the
@@ -200,6 +227,7 @@ scrapes them every 5 s:
 | `payments_accepted_total`, `payments_finalized_total{status}` | Throughput and outcome mix (SUCCEEDED / FAILED / EXPIRED / CANCELED) |
 | `payment_time_to_final_seconds{status}` (histogram) | How long customers wait for a result; p50/p95/p99 |
 | `payments_pending`, `payments_pending_oldest_age_seconds` | Backlog, and whether tracking is stuck |
+| `api_rate_limited_total{merchant}` | Payment API requests refused by a merchant's rate limit |
 | `refunds_requested_total`, `refunds_finalized_total{status}`, `refund_time_to_final_seconds`, `refunds_pending`, `refunds_pending_oldest_age_seconds` | Refunds asked for, how they ended and how long they took; whether one is stuck |
 | `notifications_attempts_total{channel,outcome}` | Email and webhook delivery attempts, including failed ones that will be retried |
 | `dead_letters_open{channel}`, `dead_letters_recorded_total`, `dead_letters_replays_total{outcome}` | Notifications that gave up, and what happened to them |
@@ -221,6 +249,7 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `PaymentsExpiring` | a payment expired without a final provider status in the last 15 min (reconciliation starts automatically) |
 | `PaymentNeedsReconciliation` | an expired payment needs a person: the provider settled it late, or still has no final status |
 | `ProviderErrorRateHigh` | more than 25 % of provider calls fail for 5 min: 5xx, 408, 429 or no response. A 404, 409 or 422 is the provider answering, not failing |
+| `MerchantRateLimited` | a merchant has been refused by its rate limit (more than 1 request/min) for 10 min |
 | `RefundTakingLong` | the oldest pending refund is older than 30 min (refunds have no deadline; set this to your provider's) |
 
 ### Dashboard
@@ -231,6 +260,8 @@ what to look for. Top to bottom:
 - **Right now**: app up, pending payments, the oldest one, payments that need a person, open dead letters,
   and the provider error rate, coloured at the same thresholds as the alerts.
 - **Refunds**: requested and settled per minute, pending refunds and the oldest one, and time to settle.
+- **Merchant API**: payment API requests by endpoint and status (401: unknown or revoked key, 429: rate limited),
+  and refused requests per merchant.
 - **Payments**: created and finalized per minute by outcome, time to a final status (p50/p95/p99), and outcomes in
   the selected time range.
 - **Provider**: calls per second by endpoint and status, average and slowest call time, and the bulk changes feed.
@@ -385,6 +416,10 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   workflow logic changes.
 - `PspSyncWorkflowTest`: the bulk sync reads every page, then moves the watermark (with overlap);
   a failed pass leaves the watermark in place so nothing is skipped; continue-as-new carries state.
+- `MerchantKeysIntegrationTest`: rotating a key without downtime (both keys work, the old one keeps working through
+  its grace period, a revoked key fails on the next request, the last working key can't be revoked without
+  `force`), ops-only and validated, at most 5 keys; a merchant over its limit gets `429` with an honest
+  `Retry-After` while other merchants and ops are unaffected. `MerchantRateLimiterTest`: the token bucket on a fake clock.
 - `BulkPollingIntegrationTest`: 12 payments in bulk mode settle through the changes feed over real
   HTTP with **zero** per-payment status calls, across multiple pages.
 - `PendingPaymentStarterTest`: a payment saved without a workflow gets one started, exactly once.
@@ -455,7 +490,8 @@ and the Hibernate schema validation are exercised on every build.
 - Record provider call times as a histogram (`management.metrics.distribution.percentiles-histogram.http.client.requests`) to graph p95/p99 latency, not just the average and maximum.
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) and record who made each decision in the database, not just the log.
 - Refund a late success straight from its reconciliation (today: accept, then refund), and resolve it when the refund settles.
-- Give merchants a way to create and rotate their own API keys (today: an `insert` by hand; a key can't be rotated without downtime because each merchant has exactly one). Rate-limit the API per merchant.
+- Let merchants create and rotate their own API keys from a dashboard (today ops do it through the admin API), and expire keys that haven't been used for months.
+- The rate limit is per app instance: with N instances a merchant gets up to N times its limit. Share it through Redis or enforce it at the API gateway; also limit requests with an unknown key per client IP, since each one costs a database lookup.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start.
 - Raise `unknown-reference-limit` if your provider's reads can lag right after a create (a fresh reference may 404 briefly).
 - For very large change volumes, signal in batches or with `SignalWithStart`, and size `page-size` / `sync-interval` against the provider's rate limit.

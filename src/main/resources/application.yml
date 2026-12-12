@@ -87,6 +87,12 @@ demo:
       username: prometheus
       password: "{noop}metrics-change-me"
 
+  rate-limit:                # per merchant, on /api/payments/**: over it → 429 + Retry-After. Ops are not limited.
+    enabled: true
+    requests-per-second: 20    # sustained rate
+    burst: 50                  # requests allowed at once
+    merchants: {}              # overrides, e.g. m_big: {requests-per-second: 100, burst: 200}
+
 management:
   endpoints:
     web:

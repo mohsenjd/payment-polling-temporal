@@ -59,6 +59,29 @@ tests:
               summary: Oldest pending payment is 22m 0s old
               description: "Workflows are not finalizing payments: check Temporal, workers and PendingPaymentStarter logs."
 
+  - name: a merchant over its rate limit for 10 minutes warns; a short burst doesn't
+    interval: 1m
+    input_series:
+      - series: 'api_rate_limited_total{merchant="m_loop"}'
+        values: '0+30x20'       # 30 refused requests every minute, for 20 minutes
+      - series: 'api_rate_limited_total{merchant="m_spiky"}'
+        values: '0 50 50x18'    # one burst refused, then fine
+      - series: 'api_rate_limited_total{merchant="m_ok"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: MerchantRateLimited
+        exp_alerts: []          # over, but not for 10m yet
+      - eval_time: 16m
+        alertname: MerchantRateLimited
+        exp_alerts:
+          - exp_labels: { severity: warning, merchant: m_loop }
+            exp_annotations:
+              summary: Merchant m_loop is over its rate limit (30 refused requests/min)
+              description: >-
+                Their requests get 429. Check their integration for a retry loop that ignores Retry-After; if the traffic
+                is real, raise their limit (demo.rate-limit.merchants.<id>).
+
   - name: a refund pending over 30 minutes warns, a young one doesn't
     interval: 1m
     input_series:

@@ -39,7 +39,7 @@ import org.springframework.security.web.authentication.www.BasicAuthenticationFi
  * from curl or a tool, not a browser tab you also use for other sites.
  */
 @Configuration
-@EnableConfigurationProperties(SecurityProperties.class)
+@EnableConfigurationProperties({SecurityProperties.class, RateLimitProperties.class})
 public class SecurityConfig {
 
     static final String OPS = "OPS";
@@ -50,7 +50,8 @@ public class SecurityConfig {
     /** The merchant API: who is calling decides whose payments they see (checked again in PaymentController). */
     @Bean
     @Order(1)
-    SecurityFilterChain merchantApi(HttpSecurity http, MerchantDirectory merchants) throws Exception {
+    SecurityFilterChain merchantApi(HttpSecurity http, MerchantDirectory merchants, MerchantRateLimiter rateLimiter)
+            throws Exception {
         http.securityMatcher("/api/payments", "/api/payments/**")
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/payments").hasRole(MerchantApiKeyFilter.ROLE)
@@ -60,7 +61,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/payments/*/check-now", "/api/payments/*/cancel", "/api/payments/*/refunds")
                         .hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
                         .anyRequest().denyAll())
-                .addFilterBefore(new MerchantApiKeyFilter(merchants), BasicAuthenticationFilter.class)
+                .addFilterBefore(new MerchantApiKeyFilter(merchants, rateLimiter), BasicAuthenticationFilter.class)
                 .httpBasic(basic -> basic.authenticationEntryPoint((req, res, e) -> writeUnauthorized(res, "Unknown ops credentials")))
                 .exceptionHandling(ex -> ex.authenticationEntryPoint((req, res, e) ->
                         writeUnauthorized(res, "Send your API key: Authorization: Bearer <key>")))

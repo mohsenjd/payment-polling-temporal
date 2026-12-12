@@ -6,7 +6,7 @@
     "temporal"
   ],
   "timezone": "browser",
-  "description": "Payment tracking at a provider without webhooks: what needs a person, outcomes, refunds, the provider, notifications, reconciliation and the Temporal workers. Alerts: ops/prometheus/alerts.yml.",
+  "description": "Payment tracking at a provider without webhooks: what needs a person, outcomes, refunds, the merchant API, the provider, notifications, reconciliation and the Temporal workers. Alerts: ops/prometheus/alerts.yml.",
   "editable": true,
   "graphTooltip": 1,
   "refresh": "10s",
@@ -969,6 +969,127 @@
     },
     {
       "type": "row",
+      "id": 31,
+      "title": "Merchant API",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 32,
+      "title": "Payment API requests per second",
+      "description": "Requests to /api/payments by endpoint and status. 401: unknown or revoked key; 429: over the merchant's rate limit.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 14,
+        "x": 0,
+        "y": 31
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (method, uri, status) (rate(http_server_requests_seconds_count{uri=~\"/api/payments.*\"}[2m]))",
+          "legendFormat": "{{method}} {{uri}} {{status}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "axisSoftMax": 5
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 33,
+      "title": "Requests refused by the rate limit, per minute",
+      "description": "By merchant. MerchantRateLimited fires when one is refused for 10 minutes straight: often a retry loop that ignores Retry-After.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 10,
+        "x": 14,
+        "y": 31
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (merchant) (rate(api_rate_limited_total[2m])) * 60",
+          "legendFormat": "{{merchant}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "axisSoftMax": 5
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "row",
       "id": 13,
       "title": "Provider (it never calls back, so every answer is a call we make)",
       "collapsed": false,
@@ -977,7 +1098,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 30
+        "y": 39
       }
     },
     {
@@ -993,7 +1114,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 31
+        "y": 40
       },
       "targets": [
         {
@@ -1050,7 +1171,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 31
+        "y": 40
       },
       "targets": [
         {
@@ -1116,7 +1237,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 31
+        "y": 40
       },
       "targets": [
         {
@@ -1188,7 +1309,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 39
+        "y": 48
       }
     },
     {
@@ -1204,7 +1325,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 40
+        "y": 49
       },
       "targets": [
         {
@@ -1261,7 +1382,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 40
+        "y": 49
       },
       "targets": [
         {
@@ -1334,7 +1455,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 48
+        "y": 57
       }
     },
     {
@@ -1350,7 +1471,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 49
+        "y": 58
       },
       "targets": [
         {
@@ -1411,7 +1532,7 @@
         "h": 8,
         "w": 16,
         "x": 8,
-        "y": 49
+        "y": 58
       },
       "targets": [
         {
@@ -1482,7 +1603,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 57
+        "y": 66
       }
     },
     {
@@ -1498,7 +1619,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 58
+        "y": 67
       },
       "targets": [
         {
@@ -1555,7 +1676,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 58
+        "y": 67
       },
       "targets": [
         {
@@ -1613,7 +1734,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 58
+        "y": 67
       },
       "targets": [
         {

@@ -9,6 +9,8 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -19,6 +21,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * role MERCHANT). A bearer token that matches no merchant is answered 401 right here. Requests without a bearer
  * token pass through untouched (they may use HTTP Basic as ops, or be refused later).
  *
+ * <p>Then the merchant's rate limit: over it, 429 with {@code Retry-After}, before any work is done. Ops (Basic)
+ * are not limited.
+ *
  * <p>Deliberately not a Spring bean: Spring Boot would also register it as a servlet filter for every request.
  */
 class MerchantApiKeyFilter extends OncePerRequestFilter {
@@ -27,9 +32,11 @@ class MerchantApiKeyFilter extends OncePerRequestFilter {
     private static final String PREFIX = "Bearer ";
 
     private final MerchantDirectory merchants;
+    private final MerchantRateLimiter rateLimiter;
 
-    MerchantApiKeyFilter(MerchantDirectory merchants) {
+    MerchantApiKeyFilter(MerchantDirectory merchants, MerchantRateLimiter rateLimiter) {
         this.merchants = merchants;
+        this.rateLimiter = rateLimiter;
     }
 
     @Override
@@ -40,16 +47,32 @@ class MerchantApiKeyFilter extends OncePerRequestFilter {
             chain.doFilter(request, response);
             return;
         }
-        Optional<String> merchant = merchants.merchantForApiKey(header.substring(PREFIX.length()).trim());
-        if (merchant.isEmpty()) {
-            SecurityConfig.writeUnauthorized(response, "Unknown API key");
+        Optional<MerchantDirectory.ApiKeyMatch> match = merchants.merchantForApiKey(header.substring(PREFIX.length()).trim());
+        if (match.isEmpty()) {
+            SecurityConfig.writeUnauthorized(response, "Unknown or revoked API key");
             return;
         }
-        var auth = new UsernamePasswordAuthenticationToken(merchant.get(), null,
+        String merchant = match.get().merchantId();
+        var decision = rateLimiter.tryAcquire(merchant);
+        if (!decision.allowed()) {
+            long seconds = Math.max(1, (decision.retryAfter().toMillis() + 999) / 1000);
+            response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
+            response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf(seconds));
+            response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+            response.getWriter().write("{\"status\":429,\"title\":\"Too Many Requests\",\"detail\":\"Rate limit for merchant "
+                    + merchant + " exceeded (" + fmt(decision.limit().requestsPerSecond()) + " requests per second, bursts up to "
+                    + decision.limit().burst() + "). Retry after " + seconds + " s.\"}");
+            return;
+        }
+        var auth = new UsernamePasswordAuthenticationToken(merchant, null,
                 List.of(new SimpleGrantedAuthority("ROLE_" + ROLE)));
         var context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(auth);
         SecurityContextHolder.setContext(context);
         chain.doFilter(request, response);
+    }
+
+    private static String fmt(double d) {
+        return d == Math.rint(d) ? String.valueOf((long) d) : String.valueOf(d);
     }
 }

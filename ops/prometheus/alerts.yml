@@ -29,6 +29,18 @@ groups:
           summary: "Oldest pending payment is {{ $value | humanizeDuration }} old"
           description: "Workflows are not finalizing payments: check Temporal, workers and PendingPaymentStarter logs."
 
+      - alert: MerchantRateLimited
+        # A merchant refused for 10 minutes straight is usually a broken integration (a retry loop), or a merchant
+        # that has outgrown its limit. Either way someone should talk to them.
+        expr: sum by (merchant) (rate(api_rate_limited_total[5m])) * 60 > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Merchant {{ $labels.merchant }} is over its rate limit ({{ $value | humanize }} refused requests/min)"
+          description: >-
+            Their requests get 429. Check their integration for a retry loop that ignores Retry-After; if the traffic
+            is real, raise their limit (demo.rate-limit.merchants.<id>).
+
       - alert: RefundTakingLong
         # Refunds have no deadline (an unanswered refund must not be guessed at), so this is what notices one
         # that never settles. Demo refunds settle in seconds; real ones can take days: set to your provider's.

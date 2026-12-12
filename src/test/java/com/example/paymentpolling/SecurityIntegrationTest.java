@@ -20,6 +20,8 @@ import org.springframework.http.ResponseEntity;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.temporal.test-server.enabled=true",
         "demo.psp.fake-error-rate=0",
+        "demo.rate-limit.merchants.m_rl.requests-per-second=1", // same settings as MerchantKeysIntegrationTest:
+        "demo.rate-limit.merchants.m_rl.burst=3",               // both share one app
 })
 class SecurityIntegrationTest {
 

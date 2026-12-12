@@ -49,6 +49,17 @@ class ApiErrorHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage() + ". Use a new key for a new refund.");
     }
 
+    @ExceptionHandler({com.example.paymentpolling.merchant.MerchantKeyService.UnknownMerchantException.class,
+            com.example.paymentpolling.merchant.MerchantKeyService.UnknownKeyException.class})
+    ProblemDetail unknownMerchantOrKey(RuntimeException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
+    }
+
+    @ExceptionHandler(com.example.paymentpolling.merchant.MerchantKeyService.KeyConflictException.class)
+    ProblemDetail keyConflict(RuntimeException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+    }
+
     /** Include the reason (e.g. why a 409), which Spring Boot's default error body leaves out. */
     /** A query parameter of the wrong type, e.g. ?status=PAID or ?limit=ten. */
     @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
