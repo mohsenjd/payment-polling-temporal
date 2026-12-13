@@ -17,6 +17,9 @@ public class DeadLetter {
     /** Set when the notification was about a refund of the payment; null for the payment's own. */
     private UUID refundId;
 
+    /** Set when the notification was about a chargeback of the payment. */
+    private UUID chargebackId;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 32)
     private NotificationChannel channel;
@@ -53,7 +56,12 @@ public class DeadLetter {
     }
 
     public DeadLetter(UUID paymentId, UUID refundId, NotificationChannel channel, String lastError) {
+        this(paymentId, refundId, null, channel, lastError);
+    }
+
+    public DeadLetter(UUID paymentId, UUID refundId, UUID chargebackId, NotificationChannel channel, String lastError) {
         this.refundId = refundId;
+        this.chargebackId = chargebackId;
         this.id = UUID.randomUUID();
         this.paymentId = paymentId;
         this.channel = channel;
@@ -96,6 +104,7 @@ public class DeadLetter {
     public UUID getId() { return id; }
     public UUID getPaymentId() { return paymentId; }
     public UUID getRefundId() { return refundId; }
+    public UUID getChargebackId() { return chargebackId; }
     public NotificationChannel getChannel() { return channel; }
     public DeadLetterStatus getStatus() { return status; }
     public String getLastError() { return lastError; }

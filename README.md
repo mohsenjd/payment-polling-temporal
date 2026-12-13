@@ -16,7 +16,8 @@ For each payment the workflow:
 
 Refunds of a succeeded payment get a workflow of their own, `refund-<refundId>`: send to the provider, poll until it
 settles, record it, email the customer and send the merchant `refund.succeeded` / `refund.failed`. See
-[Refunds](#refunds).
+[Refunds](#refunds). A chargeback found on the provider's settlement report gets one too, `chargeback-<id>`: email
+the customer and send the merchant `payment.charged_back`. See [Chargebacks](#chargebacks).
 
 ```
   POST /api/payments
@@ -130,7 +131,7 @@ Create payments. The fake provider decides the outcome from the cents:
 | `.99` | never settles → payment `EXPIRED` after 3 min (or cancel it: `CANCELED`) |
 | `.98` | settles as SUCCEEDED after 4 min, i.e. *after* we expired it → see [Reconciliation](#reconciliation) |
 | `.97` | accepted, then "lost": the provider answers 404 for it → payment `EXPIRED` after 3 checks (seconds, not 3 min), and reconciliation flags it |
-| `.96` | SUCCEEDED, then charged back `demo.psp.fake-chargeback-after` (1 min) later → see [Settlement report](#settlement-report) |
+| `.96` | SUCCEEDED, then charged back `demo.psp.fake-chargeback-after` (1 min) later → see [Chargebacks](#chargebacks) |
 | `.95` | SUCCEEDED, but the settlement report says 0.50 less → an amount mismatch on the [settlement report](#settlement-report) |
 | over `10000` | rejected at creation (422) → payment `FAILED`, no polling |
 | anything else | 85% SUCCEEDED, 15% DECLINED, after 5–45 s |
@@ -323,11 +324,12 @@ Every action someone takes on purpose is recorded in `audit_events` (migration V
 |---|---|
 | `PAYMENT_CANCEL_REQUESTED`, `REFUND_REQUESTED` | merchant or ops (support) |
 | `LATE_SUCCESS_ACCEPTED`, `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED` | ops |
+| `CHARGEBACK_RECEIVED` | the provider (`actorType` `PROVIDER`), found on its settlement report |
 | `DEAD_LETTER_REPLAY_STARTED`, `DEAD_LETTER_RESOLVED` | ops |
 | `SETTLEMENT_DISCREPANCY_RESOLVED` | ops |
 | `API_KEY_CREATED`, `API_KEY_REVOKED` | ops |
 
-Each event has who (`actorType` `OPS`/`MERCHANT`, `actor`), when, which merchant, payment, refund, dead letter or key,
+Each event has who (`actorType` `OPS`/`MERCHANT`/`PROVIDER`, `actor`), when, which merchant, payment, refund, dead letter or key,
 and details: amount and reason, a resolution note, a revocation's grace period. Never an API key.
 
 ```bash
@@ -393,7 +395,7 @@ curl -s -H 'Authorization: Bearer demo-key-m_123' 'localhost:8080/api/audit?paym
 - Only the caller's merchant, taken from the key, never from a parameter. Another merchant's `paymentId` gives an
   empty page, like an unknown one. Filters: `paymentId`, `action`, `from`/`to`; `limit` 1–100, same cursor paging.
 - Only actions on its payments: `PAYMENT_CANCEL_REQUESTED`, `REFUND_REQUESTED`, `LATE_SUCCESS_ACCEPTED`,
-  `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED`. API key and dead-letter events are ops-internal; asking for
+  `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED`, `CHARGEBACK_RECEIVED` (actor `"provider"`). API key and dead-letter events are ops-internal; asking for
   them is a `400` that lists the allowed actions.
 - Support stays anonymous: an ops action shows `actorType: OPS`, `actor: "support"`, never the username, and only
   `amount`, `currency` and `reason` details, never support's notes.
@@ -477,7 +479,7 @@ curl -s -H "$KEY" localhost:8080/api/payments/<id>/refunds   # all of them: refu
 |---|---|
 | `201` PENDING | accepted; its workflow sends it and polls the provider (refund id = the provider's idempotency key). Without `amount`, refunds everything left. |
 | `201` + `Idempotent-Replayed: true` | same `Idempotency-Key` and request on this payment: the same refund, not a second one. Same key, different request: `422`. |
-| `409` | the payment isn't `SUCCEEDED`, or nothing is left to refund |
+| `409` | the payment isn't `SUCCEEDED`, was [charged back](#chargebacks), or nothing is left to refund |
 | `422` | more than what's left: `At most 7.50 EUR can still be refunded (paid 30.00, refunded or pending 22.50)` |
 | `400` | amount not above 0, or more decimals than the currency has |
 | `404` | unknown payment, or another merchant's |
@@ -555,6 +557,34 @@ curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/settlements/discre
 Matching is one transaction per day, with each line joined to its payment or refund in one query. That is fine
 for thousands of lines a day; for millions, match page by page as the lines arrive.
 
+## Chargebacks
+
+A chargeback is the cardholder's bank taking a payment's money back (fraud, a dispute, goods never arrived),
+often weeks after the sale. Status checks never see it: the payment was paid. The settlement report does, and the
+merchant is the one who has to act: stop the order, take back access, or dispute it with evidence.
+
+When a settlement run finds a chargeback of one of our payments, in the same transaction as the match, it:
+
+- **Records it** in `chargebacks` (migration V14), once per provider reference: re-running the day changes nothing.
+- **Audits it** as `CHARGEBACK_RECEIVED` by the provider (`actorType` `PROVIDER`), visible in the merchant's own
+  [audit trail](#audit-trail).
+- **Blocks refunds** of the payment: `409`, for merchants, support and the reconciliation's "Refund customer" alike.
+  The customer already has the money back, so a refund would pay them twice. `refundable` shows `0`.
+
+After the run, a `chargeback-<id>` workflow (its id can never be reused, so it is sent once) emails the customer
+("Your payment was reversed by your bank") and sends the merchant a signed webhook, in parallel, with the usual
+retries and [dead letters](#dead-letters). A dead letter names its chargeback, and a replay re-sends that event.
+
+```json
+{"eventId": "<chargebackId>:CHARGED_BACK", "type": "payment.charged_back", "paymentId": "…", "merchantId": "m_123",
+ "amount": 44.96, "currency": "EUR", "status": "CHARGED_BACK", "occurredAt": "<when the bank took it back>",
+ "chargebackId": "…"}
+```
+
+The payment stays `SUCCEEDED` (it was paid, then reversed) and shows it in `GET /api/payments/{id}` and the list:
+`"chargeback": {"id", "reference", "amount", "currency", "chargedBackAt"}`. Ops still get the `CHARGEBACK`
+discrepancy, to dispute it or note why not. Try it in the demo page's "Bank takes the money back" scenario.
+
 ## Tests
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request:
@@ -620,13 +650,20 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   refund `SUCCEEDED`, the payment still `EXPIRED`, a `refund.succeeded` webhook, both audit events, and then `409`
   for another refund or accept; a merchant key can't do it, and `.99` can't be refunded from its case.
 - `NotificationReplayWorkflowTest`: a replay that succeeds closes the dead letter; one that gives up
-  again keeps it open with the new error; a refund's dead letter re-sends the refund's event.
+  again keeps it open with the new error; a refund's dead letter re-sends the refund's event, a chargeback's the
+  chargeback's.
 - `SettlementWorkflowTest` (time-skipping): fetches the day before and the day page by page, then matches and
   finishes under one run id; a provider outage is waited out; every run (re-runs too) has its own id.
 - `SettlementIntegrationTest`: today's report over HTTP: a matched payment and refund, a short settlement (`.95`),
   a chargeback (`.96`), a success we recorded as failed, a failure we recorded as paid, a payment only the provider
   knows; exact counts and totals; resolve needs a note, is audited, and can't be done twice; a re-run clears the
   fixed record and keeps the resolved chargeback; ops only; no future days.
+- `ChargebackWorkflowTest` (time-skipping): email and webhook sent, retried, then marked notified; a webhook that
+  gives up is dead-lettered with its chargeback while the email still goes.
+- `ChargebackIntegrationTest`: a `.96` payment and today's report over HTTP: the `payment.charged_back` webhook with
+  its chargeback id, the payment and the list show the chargeback, refunds are `409` for the merchant and support,
+  `refundable` is 0, the merchant's audit trail has it by `"provider"`; a re-run records and sends nothing new; a
+  webhook that gives up is dead-lettered with its chargeback and replayed through the admin API.
 - `RefundWorkflowTest`: send, record the reference, poll until settled, notify; a provider failure or refusal is
   `FAILED` with its reason; outages are retried; no deadline (it outlasts the payment timeout); a webhook that
   gives up is dead-lettered with its refund.

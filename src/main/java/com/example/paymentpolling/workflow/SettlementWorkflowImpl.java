@@ -55,6 +55,9 @@ public class SettlementWorkflowImpl implements SettlementWorkflow {
         phase = "MATCHING";
         SettlementResult result = db.match(in.date(), runId);
         db.finishRun(in.date(), runId, result);
+        // After the last step of earlier versions, so runs already in flight replay unchanged.
+        phase = "NOTIFYING CHARGEBACKS";
+        db.notifyChargebacks();
         phase = "DONE";
         log.info("Settlement {} reconciled: {}", in.date(), result);
         return result;

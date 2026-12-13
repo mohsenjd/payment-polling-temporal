@@ -1,5 +1,7 @@
 package com.example.paymentpolling.workflow;
 
+import com.example.paymentpolling.chargeback.Chargeback;
+import com.example.paymentpolling.chargeback.ChargebackStore;
 import com.example.paymentpolling.deadletter.NotificationChannel;
 import com.example.paymentpolling.merchant.MerchantNotification;
 import com.example.paymentpolling.metrics.PaymentMetrics;
@@ -29,10 +31,13 @@ public class NotificationActivitiesImpl implements NotificationActivities {
     private final MerchantWebhookSender webhook;
     private final PaymentMetrics metrics;
     private final com.example.paymentpolling.refund.RefundRepository refunds;
+    private final ChargebackStore chargebacks;
 
     public NotificationActivitiesImpl(PaymentRepository payments, EmailSender email, MerchantWebhookSender webhook,
-                                      PaymentMetrics metrics, com.example.paymentpolling.refund.RefundRepository refunds) {
+                                      PaymentMetrics metrics, com.example.paymentpolling.refund.RefundRepository refunds,
+                                      ChargebackStore chargebacks) {
         this.refunds = refunds;
+        this.chargebacks = chargebacks;
         this.payments = payments;
         this.email = email;
         this.webhook = webhook;
@@ -113,6 +118,42 @@ public class NotificationActivitiesImpl implements NotificationActivities {
                 throw ApplicationFailure.newNonRetryableFailure(e.getMessage(), UNSAFE_CALLBACK_URL);
             }
         });
+    }
+
+    @Override
+    public void sendChargebackEmail(String chargebackId) {
+        Chargeback c = loadChargeback(chargebackId);
+        Payment p = load(c.paymentId().toString());
+        String body = """
+                Payment %s
+                Amount: %s %s
+                Your bank reversed this payment on %s, and %s %s was returned to you.
+                If you didn't ask your bank for this, please contact them.
+                """.formatted(p.getId(), p.getAmount(), p.getCurrency(), c.chargedBackAt(), c.amount().toPlainString(),
+                c.currency());
+        attempt(NotificationChannel.CUSTOMER_EMAIL, () -> email.send(p.getCustomerEmail(), "Your payment was reversed by your bank", body));
+    }
+
+    @Override
+    public void notifyMerchantOfChargeback(String chargebackId) {
+        Chargeback c = loadChargeback(chargebackId);
+        Payment p = load(c.paymentId().toString());
+        var event = new MerchantNotification(c.id() + ":CHARGED_BACK", "payment.charged_back", p.getId(), p.getMerchantId(),
+                c.amount(), c.currency(), "CHARGED_BACK", null, c.chargedBackAt(), null, c.id());
+        log.info("Notifying merchant {} about {} (attempt {})", p.getMerchantId(), event.eventId(),
+                Activity.getExecutionContext().getInfo().getAttempt());
+        attempt(NotificationChannel.MERCHANT_WEBHOOK, () -> {
+            try {
+                webhook.send(p.getMerchantCallbackUrl(), event);
+            } catch (CallbackUrlPolicy.UnsafeCallbackUrlException e) {
+                throw ApplicationFailure.newNonRetryableFailure(e.getMessage(), UNSAFE_CALLBACK_URL);
+            }
+        });
+    }
+
+    private Chargeback loadChargeback(String chargebackId) {
+        return chargebacks.find(UUID.fromString(chargebackId))
+                .orElseThrow(() -> ApplicationFailure.newNonRetryableFailure("No chargeback " + chargebackId, "NotFound"));
     }
 
     private com.example.paymentpolling.refund.Refund loadRefund(String refundId) {

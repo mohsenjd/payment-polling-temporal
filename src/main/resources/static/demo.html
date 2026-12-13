@@ -196,6 +196,7 @@ const SCENARIOS = [
   {id:'never', title:'Bank never answers', amount:'10.99', why:'EXPIRED after 3 min, then reconciliation keeps checking.'},
   {id:'cancel', title:'Customer cancels', amount:'10.99', why:'The bank hasn\'t answered yet: click "Cancel payment" on the waiting screen. The provider confirms, so CANCELED. (A cancel that comes after the bank said yes is refused: the payment stays paid.)'},
   {id:'lost', title:'Provider loses the payment', amount:'10.97', why:'Provider says "no such payment": we stop asking after 3 tries, within seconds.'},
+  {id:'chargeback', title:'Bank takes the money back', amount:'10.96', why:'Succeeds, then the customer\'s bank reverses it a minute later (a chargeback). It shows up on the provider\'s daily settlement report: run it from the payment screen.'},
   {id:'big', title:'Over the provider\'s limit', amount:'20000.00', why:'Provider refuses it outright: FAILED, nothing to poll.'},
   {id:'invalid', title:'Invalid order data', amount:'100.50', currency:'JPY', why:'Yen has no cents, and the callback URL points at a cloud metadata address: refused with 400.'},
 ];
@@ -260,9 +261,12 @@ function finalScreen() {
       : r.status === 'FAILED'
       ? `<div class="badge bad">✕</div><div class="big">Refund failed</div><p class="muted">The shop will contact you. You were not refunded yet.</p>${again}`
       : `<div class="spinner" aria-hidden="true"></div><div class="big">Refund requested</div><p class="muted">Waiting for your bank to confirm the refund…</p>`);
+  else if (s === 'SUCCEEDED' && st.chargeback) screen(`<div class="badge warn">↩</div><div class="big">Payment reversed by your bank</div>
+    <p class="muted">Your bank took back ${esc(money(st.scenario))} on ${esc(new Date(st.chargeback.chargedBackAt).toLocaleString())}. If you didn't ask for this, please contact your bank.</p>${again}`);
   else if (s === 'SUCCEEDED') screen(`<div class="badge ok">✓</div><div class="big">${late?'Good news: your payment went through':'Payment successful'}</div>
     <p class="muted">${late?'Your bank confirmed it after all. Your order is on its way.':'Thank you! Your order is confirmed.'}</p>
-    ${st.follow ? '' : '<div class="row"><button onclick="window.__demoRefund()">Refund</button></div>'}${again}`);
+    ${st.follow ? '' : '<div class="row"><button onclick="window.__demoRefund()">Refund</button></div>'}
+    ${st.scenario.id === 'chargeback' && !st.follow ? '<div class="row"><button onclick="window.__demoSettle()">Ops: run today\'s settlement report</button></div><p class="small muted">The bank reverses it a minute after it settles; run the report after that.</p>' : ''}${again}`);
   else if (s === 'FAILED') screen(`<div class="badge bad">✕</div><div class="big">Payment could not be completed</div>
     <p class="muted">${esc(friendlyReason(st.reason))} You have not been charged.</p>${again}`);
   else if (s === 'EXPIRED') screen(`<div class="badge warn">?</div><div class="big">We could not confirm your payment</div>
@@ -329,8 +333,9 @@ async function tick() {
     if (st.status === 'PENDING') processingScreen();
     const settled = st.status !== 'PENDING' && st.hooks.size > 0 && st.mails.size > 0;
     const recClosed = st.status !== 'EXPIRED' || ['CONFIRMED_UNPAID','NOT_AT_PROVIDER','ACCEPTED','RESOLVED','REFUNDED'].includes(st.rec);
+    if (st.awaitingChargeback && st.chargebackHook && st.mails.size >= 2) st.awaitingChargeback = false;
     const refundDone = !st.refund || (st.refund.status !== 'PENDING' && st.mails.size >= 2 && st.hooks.size >= 2);
-    if (refundDone && (settled && recClosed && st.rec !== 'ACCEPTED' || (st.rec === 'ACCEPTED' && st.mails.size >= 2 && st.hooks.size >= 2))) {
+    if (!st.awaitingChargeback && refundDone && (settled && recClosed && st.rec !== 'ACCEPTED' || (st.rec === 'ACCEPTED' && st.mails.size >= 2 && st.hooks.size >= 2))) {
       if (!st.done) { st.done = true; log('workflow','System','Nothing left to do for this payment', 'Every workflow involved has finished. Its full history (every poll, retry, timer and signal) stays in the Temporal UI.'); light([],[]); }
       stop();
     }
@@ -338,6 +343,12 @@ async function tick() {
 }
 function onPayment(p) {
   const t = p.tracking;
+  if (p.chargeback && !st.chargeback) {
+    st.chargeback = p.chargeback;
+    log('provider','Settlement report',`Chargeback ${p.chargeback.reference}: the customer's bank took ${money(st.scenario)} back`, 'Found on the provider\'s settlement report and recorded against the payment once (a re-run changes nothing). The payment stays SUCCEEDED: it was paid, then reversed. It can\'t be refunded any more (the customer would be paid twice), and a workflow chargeback-<id> tells the customer and the merchant. Ops also see it as an open discrepancy, in case they want to dispute it.', `GET /api/payments/${p.id} → chargeback ${p.chargeback.reference}`);
+    light(['db','wf'], []);
+    finalScreen();
+  }
   if (p.pspReference && !st.ref) {
     st.ref = p.pspReference;
     log('provider','Provider',`Provider accepted the payment: ${p.pspReference}`, 'The workflow created it at the provider using our payment id as the provider\'s idempotency key, so even a crash and retry here can\'t create it twice.', 'POST /payments at the provider');
@@ -408,6 +419,7 @@ async function checkHooks() {
   for (const h of list.filter(h => h.paymentId === st.id)) {
     if (st.hooks.has(h.eventId)) continue;
     st.hooks.add(h.eventId);
+    if (h.chargebackId) { st.chargebackHook = true; log('notify','Merchant',`Merchant's server received ${h.type}`, 'Its own event id (chargeback id + CHARGED_BACK). The merchant should stop the order or take back access, and may dispute it with evidence. Same signing, retries and dead letters as every webhook.', `POST /fake-merchant/webhook  event ${h.eventId}`); light(['hook'], ['wf-hook']); continue; }
     if (h.refundId) { log('notify','Merchant',`Merchant's server received ${h.type}`, 'Its own event id (refund id + status), so it never collides with the payment\'s webhook. Same signing, retries and dead letters.', `POST /fake-merchant/webhook  event ${h.eventId}`); light(['hook'], ['wf-hook']); continue; }
     log('notify','Merchant',`Merchant's server received ${h.type}`, 'Signed with this merchant\'s own secret and a timestamp: the merchant checked it came from us and rejects anything older than 5 minutes, so a captured copy can\'t be replayed. The demo merchant fails 40% of deliveries on purpose; Temporal retried until it got through, and the stable event id lets the merchant drop duplicates.', `POST ${'/fake-merchant/webhook'}  event ${h.eventId}`);
     light(['hook'], ['wf-hook']);
@@ -518,6 +530,18 @@ $('checknow').onclick = async () => {
   light(['api','wf'], ['api-wf']);
 };
 $('pay').onclick = pay;
+window.__demoSettle = async () => {
+  const day = new Date().toISOString().slice(0, 10); // UTC, like the report
+  const res = await fetch(`/api/admin/settlements/${day}/run`, {method:'POST', headers: auth()});
+  log('ops','Ops', res.status === 202 ? `Started the settlement run of ${day}` : `Settlement run answered ${res.status}`,
+    res.status === 202 ? 'A settlement-<date> workflow fetches the provider\'s report of what moved money today, page by page, and checks each line against our records. In production this runs by itself once each day has ended.' : 'Already running, or a wrong ops password (the ops console fields hold it).',
+    `POST /api/admin/settlements/${day}/run → ${res.status}`);
+  if (res.status !== 202) return;
+  light(['ops','wf'], []);
+  st.awaitingChargeback = true; st.done = false;
+  if (!timer) timer = setInterval(tick, 1000);
+  setTimeout(() => { if (st.awaitingChargeback && !st.chargeback) { st.awaitingChargeback = false; log('ops','Settlement report','No chargeback on the report yet', 'The bank reverses it a minute after the payment settled. Run the report again in a moment.', ''); } }, 15000);
+};
 window.__demoRefund = async () => {
   if (!st.id || st.refund) return;
   log('customer','Shop','Refunded the order in full', 'The shop\'s server asks our API for a refund. No amount means everything left; a partial one would send "amount". The payment row is locked while what\'s left is checked, so two refunds at once can\'t refund more than was paid.', '');

@@ -59,11 +59,15 @@ public class PaymentService {
     private final AuditTrail audit;
     private final TransactionTemplate tx;
 
+    private final com.example.paymentpolling.chargeback.ChargebackStore chargebacks;
+
     public PaymentService(PaymentRepository payments, WorkflowClient workflowClient, PollingProperties polling,
                           NotificationProperties notifications, PaymentMetrics metrics,
                           @Value("${demo.default-merchant-callback-url}") String defaultCallbackUrl,
                           @Value("${demo.workflow-start-timeout:3s}") Duration startTimeout,
-                          AuditTrail audit, TransactionTemplate tx) {
+                          AuditTrail audit, TransactionTemplate tx,
+                          com.example.paymentpolling.chargeback.ChargebackStore chargebacks) {
+        this.chargebacks = chargebacks;
         this.audit = audit;
         this.tx = tx;
         this.payments = payments;
@@ -198,7 +202,8 @@ public class PaymentService {
         boolean more = rows.size() > limit;
         List<Payment> page = more ? rows.subList(0, limit) : rows;
         String next = more ? PageCursor.of(page.get(page.size() - 1)).encode() : null;
-        return new PaymentPage(page.stream().map(p -> PaymentView.of(p, null)).toList(), next);
+        var charged = chargebacks.forPayments(page.stream().map(Payment::getId).toList());
+        return new PaymentPage(page.stream().map(p -> PaymentView.of(p, null, charged.get(p.getId()))).toList(), next);
     }
 
     /** Opaque to clients: base64url of "<createdAt>|<id>" of the last item on the previous page. */
@@ -226,7 +231,7 @@ public class PaymentService {
     }
 
     public Optional<PaymentView> find(UUID id) {
-        return payments.findById(id).map(p -> PaymentView.of(p, progress(p)));
+        return payments.findById(id).map(p -> PaymentView.of(p, progress(p), chargebacks.forPayment(id).orElse(null)));
     }
 
     /** What a signal to the payment's workflow did. {@code status} is the payment's status then (null if unknown). */

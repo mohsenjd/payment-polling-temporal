@@ -60,6 +60,7 @@ class SettlementWorkflowTest {
         order.verify(report).loadPage("2026-12-12", "c2", 50);
         order.verify(db).match("2026-12-12", runId.getValue());
         order.verify(db).finishRun("2026-12-12", runId.getValue(), found);
+        order.verify(db).notifyChargebacks(); // after the run is recorded
     }
 
     @Test

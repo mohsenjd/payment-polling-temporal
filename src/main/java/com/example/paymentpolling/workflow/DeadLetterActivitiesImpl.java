@@ -31,32 +31,39 @@ public class DeadLetterActivitiesImpl implements DeadLetterActivities {
 
     @Override
     public String recordDeadLetter(String paymentId, NotificationChannel channel, String error) {
-        return record(paymentId, null, channel, error);
+        return record(paymentId, null, null, channel, error);
     }
 
     @Override
     public String recordRefundDeadLetter(String paymentId, String refundId, NotificationChannel channel, String error) {
-        return record(paymentId, refundId, channel, error);
+        return record(paymentId, refundId, null, channel, error);
     }
 
-    private String record(String paymentId, String refundId, NotificationChannel channel, String error) {
+    @Override
+    public String recordChargebackDeadLetter(String paymentId, String chargebackId, NotificationChannel channel, String error) {
+        return record(paymentId, null, chargebackId, channel, error);
+    }
+
+    private String record(String paymentId, String refundId, String chargebackId, NotificationChannel channel, String error) {
         UUID pid = UUID.fromString(paymentId);
         UUID rid = refundId == null ? null : UUID.fromString(refundId);
+        UUID cid = chargebackId == null ? null : UUID.fromString(chargebackId);
         // Find-or-create: an activity retry after a commit finds the row instead of adding a second one
         // (the partial unique index on (payment_id, channel, refund_id) WHERE status='OPEN' backs this up).
-        var open = rid == null ? deadLetters.findByPaymentIdAndChannelAndRefundIdIsNullAndStatus(pid, channel, DeadLetterStatus.OPEN)
-                : deadLetters.findByRefundIdAndChannelAndStatus(rid, channel, DeadLetterStatus.OPEN);
+        var open = rid != null ? deadLetters.findByRefundIdAndChannelAndStatus(rid, channel, DeadLetterStatus.OPEN)
+                : cid != null ? deadLetters.findByChargebackIdAndChannelAndStatus(cid, channel, DeadLetterStatus.OPEN)
+                : deadLetters.findByPaymentIdAndChannelAndRefundIdIsNullAndChargebackIdIsNullAndStatus(pid, channel, DeadLetterStatus.OPEN);
         var result = tx.execute(s -> open
                 .map(existing -> {
                     existing.failedAgain(error);
                     return new Object[] {existing.getId(), false};
                 })
-                .orElseGet(() -> new Object[] {deadLetters.save(new DeadLetter(pid, rid, channel, error)).getId(), true}));
+                .orElseGet(() -> new Object[] {deadLetters.save(new DeadLetter(pid, rid, cid, channel, error)).getId(), true}));
         UUID id = (UUID) result[0];
         if ((boolean) result[1]) {
             metrics.deadLetterCreated(channel);
             log.error("Dead letter {}: {} for payment {}{} gave up: {}", id, channel, paymentId,
-                    rid == null ? "" : " (refund " + rid + ")", error);
+                    rid != null ? " (refund " + rid + ")" : cid != null ? " (chargeback " + cid + ")" : "", error);
         }
         return id.toString();
     }

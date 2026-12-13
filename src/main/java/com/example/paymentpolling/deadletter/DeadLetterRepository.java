@@ -8,9 +8,11 @@ import org.springframework.data.jpa.repository.JpaRepository;
 public interface DeadLetterRepository extends JpaRepository<DeadLetter, UUID> {
 
     /** The payment's own notification (not one about a refund). */
-    Optional<DeadLetter> findByPaymentIdAndChannelAndRefundIdIsNullAndStatus(UUID paymentId, NotificationChannel channel, DeadLetterStatus status);
+    Optional<DeadLetter> findByPaymentIdAndChannelAndRefundIdIsNullAndChargebackIdIsNullAndStatus(UUID paymentId, NotificationChannel channel, DeadLetterStatus status);
 
     Optional<DeadLetter> findByRefundIdAndChannelAndStatus(UUID refundId, NotificationChannel channel, DeadLetterStatus status);
+
+    Optional<DeadLetter> findByChargebackIdAndChannelAndStatus(UUID chargebackId, NotificationChannel channel, DeadLetterStatus status);
 
     List<DeadLetter> findTop200ByStatusOrderByCreatedAtDesc(DeadLetterStatus status);
 

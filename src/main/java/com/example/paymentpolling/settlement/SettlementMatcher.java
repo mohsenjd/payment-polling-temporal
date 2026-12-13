@@ -1,6 +1,12 @@
 package com.example.paymentpolling.settlement;
 
+import com.example.paymentpolling.audit.Actor;
+import com.example.paymentpolling.audit.AuditAction;
+import com.example.paymentpolling.audit.AuditEvent;
+import com.example.paymentpolling.audit.AuditTrail;
+import com.example.paymentpolling.chargeback.ChargebackStore;
 import com.example.paymentpolling.workflow.SettlementResult;
+import java.time.Instant;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.LocalDate;
@@ -32,15 +38,20 @@ public class SettlementMatcher {
     private final JdbcClient jdbc;
     private final SettlementStore store;
     private final SettlementMetrics metrics;
+    private final ChargebackStore chargebacks;
+    private final AuditTrail audit;
 
-    public SettlementMatcher(JdbcClient jdbc, SettlementStore store, SettlementMetrics metrics) {
+    public SettlementMatcher(JdbcClient jdbc, SettlementStore store, SettlementMetrics metrics, ChargebackStore chargebacks,
+                             AuditTrail audit) {
         this.jdbc = jdbc;
         this.store = store;
         this.metrics = metrics;
+        this.chargebacks = chargebacks;
+        this.audit = audit;
     }
 
     private record Line(String type, String reference, String clientReference, BigDecimal amount, String currency,
-                        UUID paymentId, String paymentMerchant, String paymentStatus, BigDecimal paymentAmount,
+                        Instant settledAt, UUID paymentId, String paymentMerchant, String paymentStatus, BigDecimal paymentAmount,
                         String paymentCurrency, String reconciliation, UUID refundId, UUID refundPaymentId,
                         String refundMerchant, String refundStatus, BigDecimal refundAmount, String refundCurrency) {
     }
@@ -138,8 +149,19 @@ public class SettlementMatcher {
         }
     }
 
-    /** Always for a person: the merchant has lost the money, and may want to dispute it. */
+    /**
+     * Always for a person: the merchant has lost the money, and may want to dispute it. One on a payment of ours is
+     * also recorded against the payment, once, which blocks refunds of it and tells the customer and the merchant
+     * (after the run: {@code ChargebackNotifier}).
+     */
     private void chargeback(Tally t, Line l) {
+        if (l.paymentId() != null) {
+            chargebacks.record(l.paymentId(), l.paymentMerchant(), l.reference(), l.amount(), l.currency(), l.settledAt())
+                    .ifPresent(c -> audit.record(AuditEvent.of(Actor.PROVIDER, AuditAction.CHARGEBACK_RECEIVED)
+                            .merchant(c.merchantId()).payment(c.paymentId()).subject(c.id())
+                            .detail("amount", c.amount().toPlainString()).detail("currency", c.currency())
+                            .detail("reference", c.reference()).detail("chargedBackAt", c.chargedBackAt().toString())));
+        }
         String ours = l.paymentId() == null ? "no payment " + l.clientReference()
                 : l.paymentStatus() + " " + money(l.paymentAmount(), l.paymentCurrency());
         t.found(DiscrepancyKind.CHARGEBACK, l.reference(), l.paymentId(), null, l.paymentMerchant(), ours,
@@ -193,7 +215,7 @@ public class SettlementMatcher {
     /** The day's lines, each with the payment or refund it names (if we have one) in one query. */
     private java.util.List<Line> lines(LocalDate date) {
         return jdbc.sql("""
-                        select l.type, l.reference, l.client_reference, l.amount, l.currency,
+                        select l.type, l.reference, l.client_reference, l.amount, l.currency, l.settled_at,
                                p.id as p_id, p.merchant_id as p_merchant, p.status as p_status, p.amount as p_amount,
                                p.currency as p_currency, rc.status as rec_status,
                                r.id as r_id, r.payment_id as r_payment, r.merchant_id as r_merchant, r.status as r_status,
@@ -208,7 +230,8 @@ public class SettlementMatcher {
                          order by l.settled_at, l.type, l.reference""")
                 .param(date)
                 .query((rs, row) -> new Line(rs.getString("type"), rs.getString("reference"), rs.getString("client_reference"),
-                        rs.getBigDecimal("amount"), trim(rs.getString("currency")), rs.getObject("p_id", UUID.class),
+                        rs.getBigDecimal("amount"), trim(rs.getString("currency")), rs.getTimestamp("settled_at").toInstant(),
+                        rs.getObject("p_id", UUID.class),
                         rs.getString("p_merchant"), rs.getString("p_status"), rs.getBigDecimal("p_amount"),
                         trim(rs.getString("p_currency")), rs.getString("rec_status"), rs.getObject("r_id", UUID.class),
                         rs.getObject("r_payment", UUID.class), rs.getString("r_merchant"), rs.getString("r_status"),

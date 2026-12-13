@@ -17,8 +17,8 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * A merchant's own audit trail, by API key: who canceled or refunded its payments, and what support decided about
- * them. The merchant comes from the key, never from a parameter. Ops-internal actions (API keys, dead letters) are
+ * A merchant's own audit trail, by API key: who canceled or refunded its payments, what support decided about
+ * them, and chargebacks (actor {@code "provider"}). The merchant comes from the key, never from a parameter. Ops-internal actions (API keys, dead letters) are
  * left out, and so are support's usernames and notes: support shows as {@code "support"}.
  */
 @RestController
@@ -27,7 +27,8 @@ public class MerchantAuditController {
 
     /** What a merchant may see: actions on its payments and refunds. */
     static final Set<AuditAction> VISIBLE = EnumSet.of(AuditAction.PAYMENT_CANCEL_REQUESTED, AuditAction.REFUND_REQUESTED,
-            AuditAction.LATE_SUCCESS_ACCEPTED, AuditAction.RECONCILIATION_REFUNDED, AuditAction.RECONCILIATION_RESOLVED);
+            AuditAction.LATE_SUCCESS_ACCEPTED, AuditAction.RECONCILIATION_REFUNDED, AuditAction.RECONCILIATION_RESOLVED,
+            AuditAction.CHARGEBACK_RECEIVED);
 
     /** Details a merchant may see; anything else (support's notes) stays internal. */
     private static final Set<String> VISIBLE_DETAILS = Set.of("amount", "currency", "reason");

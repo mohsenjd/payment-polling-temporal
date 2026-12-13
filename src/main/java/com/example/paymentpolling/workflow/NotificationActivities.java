@@ -13,4 +13,10 @@ public interface NotificationActivities {
 
     /** {@code refund.succeeded} / {@code refund.failed} to the payment's callback URL; event id {@code <refundId>:<STATUS>}. */
     void notifyMerchantOfRefund(String refundId);
+
+    /** Tells the customer their bank reversed the payment. */
+    void sendChargebackEmail(String chargebackId);
+
+    /** {@code payment.charged_back} to the payment's callback URL; event id {@code <chargebackId>:CHARGED_BACK}. */
+    void notifyMerchantOfChargeback(String chargebackId);
 }

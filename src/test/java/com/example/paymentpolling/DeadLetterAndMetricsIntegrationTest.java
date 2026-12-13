@@ -67,7 +67,7 @@ class DeadLetterAndMetricsIntegrationTest {
         UUID paymentId = create();
 
         DeadLetter dl = await().atMost(Duration.ofSeconds(60)).until(() -> deadLetters
-                .findByPaymentIdAndChannelAndRefundIdIsNullAndStatus(paymentId, NotificationChannel.MERCHANT_WEBHOOK, DeadLetterStatus.OPEN)
+                .findByPaymentIdAndChannelAndRefundIdIsNullAndChargebackIdIsNullAndStatus(paymentId, NotificationChannel.MERCHANT_WEBHOOK, DeadLetterStatus.OPEN)
                 .orElse(null), java.util.Objects::nonNull);
         assertThat(payments.findById(paymentId).orElseThrow().getStatus()).isEqualTo(PaymentStatus.SUCCEEDED);
         assertThat(dl.getLastError()).contains("503");
@@ -110,7 +110,7 @@ class DeadLetterAndMetricsIntegrationTest {
                 .orElse(null), java.util.Objects::nonNull);
         assertThat(dl.getPaymentId()).isEqualTo(paymentId);
         // The payment's own webhook was delivered earlier: no dead letter for it.
-        assertThat(deadLetters.findByPaymentIdAndChannelAndRefundIdIsNullAndStatus(paymentId, NotificationChannel.MERCHANT_WEBHOOK,
+        assertThat(deadLetters.findByPaymentIdAndChannelAndRefundIdIsNullAndChargebackIdIsNullAndStatus(paymentId, NotificationChannel.MERCHANT_WEBHOOK,
                 DeadLetterStatus.OPEN)).isEmpty();
 
         merchant.outage(false);
@@ -128,7 +128,7 @@ class DeadLetterAndMetricsIntegrationTest {
         merchant.outage(true);
         UUID paymentId = create();
         DeadLetter dl = await().atMost(Duration.ofSeconds(60)).until(() -> deadLetters
-                .findByPaymentIdAndChannelAndRefundIdIsNullAndStatus(paymentId, NotificationChannel.MERCHANT_WEBHOOK, DeadLetterStatus.OPEN)
+                .findByPaymentIdAndChannelAndRefundIdIsNullAndChargebackIdIsNullAndStatus(paymentId, NotificationChannel.MERCHANT_WEBHOOK, DeadLetterStatus.OPEN)
                 .orElse(null), java.util.Objects::nonNull);
         merchant.outage(false);
 

@@ -82,6 +82,18 @@ class NotificationReplayWorkflowTest {
         verify(deadLetters).markReplayed("dl4");
     }
 
+    @Test
+    void replayOfAChargebackNotificationResendsTheChargebacks() {
+        env.getWorkflowClient().newWorkflowStub(NotificationReplayWorkflow.class,
+                        WorkflowOptions.newBuilder().setWorkflowId(NotificationReplayWorkflow.workflowId("dl5"))
+                                .setTaskQueue(TaskQueues.PAYMENT_WORKFLOWS).build())
+                .replay(new ReplayInput("dl5", "p5", NotificationChannel.CUSTOMER_EMAIL, POLICY, null, "c5"));
+
+        verify(notifications).sendChargebackEmail("c5");
+        verify(notifications, never()).sendCustomerEmail(anyString());
+        verify(deadLetters).markReplayed("dl5");
+    }
+
     private void replay(String deadLetterId, String paymentId, NotificationChannel channel) {
         env.getWorkflowClient().newWorkflowStub(NotificationReplayWorkflow.class,
                         WorkflowOptions.newBuilder()

@@ -14,4 +14,7 @@ public interface SettlementActivities {
 
     /** Marks the day COMPLETED with its counts, if this is still its latest run. */
     void finishRun(String date, String runId, SettlementResult result);
+
+    /** Starts the notification of every chargeback recorded but not yet notified (any day's). Returns how many. */
+    int notifyChargebacks();
 }

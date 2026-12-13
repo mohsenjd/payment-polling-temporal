@@ -72,7 +72,8 @@ public class DeadLetterService {
                         .build());
         try {
             WorkflowClient.start(wf::replay, new ReplayInput(id.toString(), dl.getPaymentId().toString(), dl.getChannel(),
-                    notifications.toPolicy(), dl.getRefundId() == null ? null : dl.getRefundId().toString()));
+                    notifications.toPolicy(), dl.getRefundId() == null ? null : dl.getRefundId().toString(),
+                    dl.getChargebackId() == null ? null : dl.getChargebackId().toString()));
         } catch (WorkflowExecutionAlreadyStarted e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A replay of this dead letter is already running");
         }
@@ -90,7 +91,7 @@ public class DeadLetterService {
     private AuditEvent.Builder event(Actor actor, AuditAction action, DeadLetter dl) {
         return AuditEvent.of(actor, action).subject(dl.getId()).payment(dl.getPaymentId()).refund(dl.getRefundId())
                 .merchant(payments.findById(dl.getPaymentId()).map(Payment::getMerchantId).orElse(null))
-                .detail("channel", dl.getChannel().name());
+                .detail("channel", dl.getChannel().name()).detail("chargeback", dl.getChargebackId());
     }
 
     private static DeadLetter requireOpen(DeadLetter dl) {

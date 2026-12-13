@@ -1,5 +1,6 @@
 package com.example.paymentpolling.workflow;
 
+import com.example.paymentpolling.chargeback.ChargebackNotifier;
 import com.example.paymentpolling.settlement.SettlementMatcher;
 import com.example.paymentpolling.settlement.SettlementStore;
 import io.temporal.spring.boot.ActivityImpl;
@@ -15,8 +16,11 @@ public class SettlementActivitiesImpl implements SettlementActivities {
     private final SettlementStore store;
     private final SettlementMatcher matcher;
     private final TransactionTemplate tx;
+    private final ChargebackNotifier chargebacks;
 
-    public SettlementActivitiesImpl(SettlementStore store, SettlementMatcher matcher, TransactionTemplate tx) {
+    public SettlementActivitiesImpl(SettlementStore store, SettlementMatcher matcher, TransactionTemplate tx,
+                                    ChargebackNotifier chargebacks) {
+        this.chargebacks = chargebacks;
         this.store = store;
         this.matcher = matcher;
         this.tx = tx;
@@ -36,5 +40,10 @@ public class SettlementActivitiesImpl implements SettlementActivities {
     @Override
     public void finishRun(String date, String runId, SettlementResult result) {
         store.finishRun(LocalDate.parse(date), UUID.fromString(runId), result);
+    }
+
+    @Override
+    public int notifyChargebacks() {
+        return chargebacks.startPending();
     }
 }

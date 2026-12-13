@@ -4,6 +4,7 @@ import com.example.paymentpolling.audit.AuditTrail;
 import com.example.paymentpolling.audit.AuditEvent;
 import com.example.paymentpolling.audit.AuditAction;
 import com.example.paymentpolling.audit.Actor;
+import com.example.paymentpolling.chargeback.ChargebackStore;
 import com.example.paymentpolling.config.NotificationProperties;
 import com.example.paymentpolling.config.PollingProperties;
 import com.example.paymentpolling.metrics.PaymentMetrics;
@@ -50,11 +51,13 @@ public class RefundService {
     private final PaymentMetrics metrics;
 
     private final AuditTrail audit;
+    private final ChargebackStore chargebacks;
 
     public RefundService(RefundRepository refunds, PaymentRepository payments, TransactionTemplate tx,
                          WorkflowClient workflowClient, PollingProperties polling, NotificationProperties notifications,
-                         PaymentMetrics metrics, AuditTrail audit) {
+                         PaymentMetrics metrics, AuditTrail audit, ChargebackStore chargebacks) {
         this.audit = audit;
+        this.chargebacks = chargebacks;
         this.refunds = refunds;
         this.payments = payments;
         this.tx = tx;
@@ -98,7 +101,7 @@ public class RefundService {
      * this payment, returns that refund. The payment row is locked while the amount is checked and the refund saved,
      * so concurrent requests can't together refund more than was paid.
      *
-     * @throws ResponseStatusException 404 unknown payment, 409 not refundable (not SUCCEEDED, or nothing left),
+     * @throws ResponseStatusException 404 unknown payment, 409 not refundable (not SUCCEEDED, charged back, or nothing left),
      *                                 422 amount above what's left
      */
     public CreateResult create(UUID paymentId, RefundRequest req, String idempotencyKey, Actor actor) {
@@ -160,9 +163,17 @@ public class RefundService {
         }
     }
 
-    /** Checks the amount against what's left, saves the refund and audits it. Caller holds the payment's lock. */
+    /**
+     * Checks the amount against what's left, saves the refund and audits it. Caller holds the payment's lock. A
+     * charged-back payment can't be refunded: the customer's bank already returned the money, so a refund would pay
+     * them twice.
+     */
     private Refund save(Payment payment, BigDecimal requested, String reason, String idempotencyKey, String hash, Actor actor) {
         UUID paymentId = payment.getId();
+        chargebacks.forPayment(paymentId).ifPresent(c -> {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This payment was charged back (" + c.amount().toPlainString()
+                    + " " + c.currency() + " on " + c.chargedBackAt() + "): the customer already has the money back");
+        });
         BigDecimal committed = refunds.sumAmount(paymentId, COMMITTED);
         BigDecimal left = payment.getAmount().subtract(committed);
         if (left.signum() <= 0) {
@@ -230,7 +241,7 @@ public class RefundService {
         List<Refund> all = refunds.findByPaymentIdOrderByCreatedAt(paymentId);
         BigDecimal refunded = sum(all, RefundStatus.SUCCEEDED);
         BigDecimal pending = sum(all, RefundStatus.PENDING);
-        BigDecimal refundable = payment.getStatus() == PaymentStatus.SUCCEEDED
+        BigDecimal refundable = payment.getStatus() == PaymentStatus.SUCCEEDED && chargebacks.forPayment(paymentId).isEmpty()
                 ? payment.getAmount().subtract(refunded).subtract(pending).max(BigDecimal.ZERO) : BigDecimal.ZERO.setScale(2);
         return new RefundSummary(paymentId, payment.getAmount(), payment.getCurrency(), refunded, pending, refundable,
                 all.stream().map(RefundView::of).toList());
