@@ -101,6 +101,55 @@ class AuditTrailIntegrationTest {
                 .containsExactly("API_KEY_REVOKED", "API_KEY_CREATED", "API_KEY_CREATED", "REFUND_REQUESTED");
         assertThat(audit("merchantId=m_audit&action=PAYMENT_CANCEL_REQUESTED")).hasSize(1);
         assertThat(audit("merchantId=m_audit&from=" + Instant.now().plusSeconds(60))).isEmpty();
+
+        // The merchant reads the same refunds itself: support's shows as "support", and no key events.
+        var own = (List<Map<String, Object>>) shop().getForObject("/api/audit?paymentId=" + paid, Map.class).get("items");
+        assertThat(own).extracting(e -> e.get("actor")).containsExactly("support", "m_audit");
+        assertThat(own.get(1).get("details")).isEqualTo(Map.of("amount", "12.00", "currency", "EUR", "reason", "damaged"));
+        var all = (List<Map<String, Object>>) shop().getForObject("/api/audit", Map.class).get("items");
+        assertThat(all).extracting(e -> e.get("action")).doesNotContain("API_KEY_CREATED", "API_KEY_REVOKED");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aMerchantSeesOnlyItsOwnEventsAndNotOpsInternals() {
+        UUID paymentA = UUID.randomUUID();
+        UUID paymentB = UUID.randomUUID();
+        Actor merchantA = new Actor(Actor.Type.MERCHANT, "m_audit_a");
+        Actor support = new Actor(Actor.Type.OPS, "alice");
+        tx.executeWithoutResult(s -> {
+            trail.record(AuditEvent.of(merchantA, AuditAction.REFUND_REQUESTED).merchant("m_audit_a").payment(paymentA)
+                    .detail("amount", "5.00").detail("currency", "EUR").detail("reason", "late delivery"));
+            trail.record(AuditEvent.of(support, AuditAction.RECONCILIATION_RESOLVED).merchant("m_audit_a").payment(paymentA)
+                    .detail("note", "internal: called the bank, ticket 4711"));
+            trail.record(AuditEvent.of(support, AuditAction.API_KEY_CREATED).merchant("m_audit_a").subject("k1"));
+            trail.record(AuditEvent.of(support, AuditAction.DEAD_LETTER_RESOLVED).merchant("m_audit_a").payment(paymentA));
+            trail.record(AuditEvent.of(new Actor(Actor.Type.MERCHANT, "m_audit_b"), AuditAction.REFUND_REQUESTED)
+                    .merchant("m_audit_b").payment(paymentB).detail("amount", "9.00"));
+        });
+        TestRestTemplate a = TestMerchants.as(http, "m_audit_a");
+
+        var items = (List<Map<String, Object>>) a.getForObject("/api/audit", Map.class).get("items");
+        assertThat(items).extracting(e -> e.get("action")).containsExactly("RECONCILIATION_RESOLVED", "REFUND_REQUESTED");
+        assertThat(items.get(0)).containsEntry("actorType", "OPS").containsEntry("actor", "support")
+                .containsEntry("paymentId", paymentA.toString()).containsEntry("details", Map.of()); // no internal note
+        assertThat(items.get(1)).containsEntry("actor", "m_audit_a")
+                .containsEntry("details", Map.of("amount", "5.00", "currency", "EUR", "reason", "late delivery"));
+        assertThat(items.toString()).doesNotContain("alice", "4711", "m_audit_b");
+
+        // Another merchant's payment is just empty; filters and paging work as for ops.
+        assertThat((List<?>) a.getForObject("/api/audit?paymentId=" + paymentB, Map.class).get("items")).isEmpty();
+        assertThat((List<?>) a.getForObject("/api/audit?action=REFUND_REQUESTED", Map.class).get("items")).hasSize(1);
+        Map<?, ?> first = a.getForObject("/api/audit?limit=1", Map.class);
+        Map<?, ?> second = a.getForObject("/api/audit?limit=1&cursor=" + first.get("nextCursor"), Map.class);
+        assertThat(List.of(first, second)).flatExtracting(p -> ((List<Map<String, Object>>) p.get("items")).stream()
+                .map(e -> e.get("action")).toList()).containsExactly("RECONCILIATION_RESOLVED", "REFUND_REQUESTED");
+        assertThat(second.get("nextCursor")).isNull();
+
+        var hidden = a.getForEntity("/api/audit?action=API_KEY_CREATED", Map.class);
+        assertThat(hidden.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat((String) hidden.getBody().get("detail")).contains("REFUND_REQUESTED");
+        assertThat(a.getForEntity("/api/audit?limit=101", String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
     @Test
@@ -128,6 +177,9 @@ class AuditTrailIntegrationTest {
     void onlyOpsMayReadTheTrail() {
         assertThat(http.getForEntity("/api/admin/audit", String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(shop().getForEntity("/api/admin/audit", String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        // The merchant view is for merchants: ops have /api/admin/audit, and nobody gets in without a key.
+        assertThat(ops().getForEntity("/api/audit", String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(http.getForEntity("/api/audit", String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(http.withBasicAuth("prometheus", "metrics-change-me").getForEntity("/api/admin/audit", String.class)
                 .getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }

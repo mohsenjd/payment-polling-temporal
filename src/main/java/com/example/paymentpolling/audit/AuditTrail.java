@@ -10,8 +10,10 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -68,8 +70,16 @@ public class AuditTrail {
     public record Page(List<AuditEvent> items, String nextCursor) {
     }
 
-    /** Filters are optional and combined with AND; newest first. */
-    public record Query(String merchantId, UUID paymentId, String actor, AuditAction action, Instant from, Instant to) {
+    /**
+     * Filters are optional and combined with AND; newest first. {@code actions}, when not null, limits the result to
+     * those actions (what a merchant may see), on top of {@code action}.
+     */
+    public record Query(String merchantId, UUID paymentId, String actor, AuditAction action, Instant from, Instant to,
+                        Set<AuditAction> actions) {
+
+        public Query(String merchantId, UUID paymentId, String actor, AuditAction action, Instant from, Instant to) {
+            this(merchantId, paymentId, actor, action, from, to, null);
+        }
     }
 
     public Page find(Query q, int limit, String cursor) {
@@ -79,6 +89,10 @@ public class AuditTrail {
         if (q.paymentId() != null) { where.add("payment_id = ?"); params.add(q.paymentId()); }
         if (q.actor() != null) { where.add("actor = ?"); params.add(q.actor()); }
         if (q.action() != null) { where.add("action = ?"); params.add(q.action().name()); }
+        if (q.actions() != null) {
+            where.add("action in (" + String.join(", ", Collections.nCopies(q.actions().size(), "?")) + ")");
+            q.actions().stream().map(AuditAction::name).sorted().forEach(params::add);
+        }
         if (q.from() != null) { where.add("occurred_at >= ?"); params.add(Timestamp.from(q.from())); }
         if (q.to() != null) { where.add("occurred_at < ?"); params.add(Timestamp.from(q.to())); }
         if (cursor != null) {

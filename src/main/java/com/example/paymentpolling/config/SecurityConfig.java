@@ -48,14 +48,15 @@ public class SecurityConfig {
 
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
 
-    /** The merchant API: who is calling decides whose payments they see (checked again in PaymentController). */
+    /** The merchant API: who is calling decides whose payments (and audit events) they see (checked again in the controllers). */
     @Bean
     @Order(1)
     SecurityFilterChain merchantApi(HttpSecurity http, MerchantDirectory merchants, MerchantRateLimiter rateLimiter,
                                     AuthFailureLimiter authFailures, OpsLoginLimiter opsLogins, ClientAddresses addresses)
             throws Exception {
-        http.securityMatcher("/api/payments", "/api/payments/**")
+        http.securityMatcher("/api/payments", "/api/payments/**", "/api/audit")
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET, "/api/audit").hasRole(MerchantApiKeyFilter.ROLE) // ops: /api/admin/audit
                         .requestMatchers(HttpMethod.POST, "/api/payments").hasRole(MerchantApiKeyFilter.ROLE)
                         .requestMatchers(HttpMethod.GET, "/api/payments", "/api/payments/*").hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
                         .requestMatchers(HttpMethod.GET, "/api/payments/*/refunds", "/api/payments/*/refunds/*")

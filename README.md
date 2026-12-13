@@ -374,6 +374,23 @@ curl -s -X POST 'localhost:8080/fake-merchant/outage?down=false'     # merchant 
 
 The admin endpoints need the ops account, see [Access](#access).
 
+**Merchants read their own trail** with their API key, to answer "who refunded this order, us or your support
+team?" without a ticket:
+
+```bash
+curl -s -H 'Authorization: Bearer demo-key-m_123' 'localhost:8080/api/audit'                       # newest first
+curl -s -H 'Authorization: Bearer demo-key-m_123' 'localhost:8080/api/audit?paymentId=<id>&action=REFUND_REQUESTED'
+```
+
+- Only the caller's merchant, taken from the key, never from a parameter. Another merchant's `paymentId` gives an
+  empty page, like an unknown one. Filters: `paymentId`, `action`, `from`/`to`; `limit` 1–100, same cursor paging.
+- Only actions on its payments: `PAYMENT_CANCEL_REQUESTED`, `REFUND_REQUESTED`, `LATE_SUCCESS_ACCEPTED`,
+  `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED`. API key and dead-letter events are ops-internal; asking for
+  them is a `400` that lists the allowed actions.
+- Support stays anonymous: an ops action shows `actorType: OPS`, `actor: "support"`, never the username, and only
+  `amount`, `currency` and `reason` details, never support's notes.
+- Ops get `403` here (they have `/api/admin/audit`); the merchant rate limit applies as usual.
+
 ## Reconciliation
 
 `EXPIRED` means "we stopped waiting", not "no money moved": the provider may still settle the payment
@@ -509,8 +526,10 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   a failed pass leaves the watermark in place so nothing is skipped; continue-as-new carries state.
 - `AuditTrailIntegrationTest`: refunds, cancels and key changes are recorded with who and what (idempotent replays
   and refused actions aren't, keys never are); filters and cursor paging; ops-only; an event rolls back with its
-  action and can't be written outside a transaction; the table refuses update, delete and truncate. The
-  reconciliation and dead-letter tests check their events too.
+  action and can't be written outside a transaction; the table refuses update, delete and truncate. A merchant
+  reads its own trail at `/api/audit`: only its own events, support shown as `support` without notes, no key or
+  dead-letter events, another merchant's payment empty, filters and paging; ops get `403`. The reconciliation and
+  dead-letter tests check their events too.
 - `MerchantKeysIntegrationTest`: rotating a key without downtime (both keys work, the old one keeps working through
   its grace period, a revoked key fails on the next request, the last working key can't be revoked without
   `force`), ops-only and validated, at most 5 keys; a merchant over its limit gets `429` with an honest
