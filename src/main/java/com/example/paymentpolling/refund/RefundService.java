@@ -102,7 +102,6 @@ public class RefundService {
      *                                 422 amount above what's left
      */
     public CreateResult create(UUID paymentId, RefundRequest req, String idempotencyKey, Actor actor) {
-        String requestedBy = actor.describe();
         String reason = req.reason() == null || req.reason().isBlank() ? null : req.reason().trim();
         String hash = idempotencyKey == null ? null : requestHash(req.amount(), reason);
 
@@ -122,36 +121,66 @@ public class RefundService {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
                         "Only a succeeded payment can be refunded; this one is " + payment.getStatus());
             }
-            BigDecimal committed = refunds.sumAmount(paymentId, COMMITTED);
-            BigDecimal left = payment.getAmount().subtract(committed);
-            if (left.signum() <= 0) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Nothing left to refund: "
-                        + committed.toPlainString() + " " + payment.getCurrency() + " is already refunded or pending");
-            }
-            BigDecimal amount = req.amount() == null ? left : validAmount(req.amount(), payment.getCurrency());
-            if (amount.compareTo(left) > 0) {
-                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "At most " + left.toPlainString() + " "
-                        + payment.getCurrency() + " can still be refunded (paid " + payment.getAmount().toPlainString()
-                        + ", refunded or pending " + committed.toPlainString() + ")");
-            }
-            Refund refund = refunds.save(new Refund(paymentId, payment.getMerchantId(), amount, payment.getCurrency(),
-                    reason, requestedBy, idempotencyKey, hash));
-            audit.record(AuditEvent.of(actor, AuditAction.REFUND_REQUESTED).merchant(payment.getMerchantId())
-                    .payment(paymentId).refund(refund.getId())
-                    .detail("amount", amount.toPlainString()).detail("currency", payment.getCurrency()).detail("reason", reason));
-            return new CreateResult(refund, false);
+            return new CreateResult(save(payment, req.amount(), reason, idempotencyKey, hash, actor), false);
         });
 
         if (!result.replayed()) {
-            metrics.refundRequested();
-            try {
-                startWorkflow(result.refund());
-            } catch (RuntimeException e) {
-                log.warn("Could not start refund workflow for {} now; the starter will retry: {}", result.refund().getId(),
-                        e.getMessage());
-            }
+            started(result.refund());
         }
         return result;
+    }
+
+    /**
+     * A full refund of a payment that is not SUCCEEDED on our side but was paid at the provider: an EXPIRED payment
+     * the provider settled late, refunded from its reconciliation. The caller holds the payment row's lock
+     * ({@code findByIdForUpdate}) in its transaction and has checked the provider's answer; call {@link #started}
+     * after the commit.
+     */
+    public Refund createForLateSettlement(Payment payment, String reason, Actor actor) {
+        if (payment.getStatus() != PaymentStatus.EXPIRED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Only an expired payment is refunded from its reconciliation; this one is " + payment.getStatus());
+        }
+        return save(payment, null, reason, null, null, actor);
+    }
+
+    /** The newest of this payment's refunds that moved, or is moving, money (PENDING or SUCCEEDED). */
+    public Optional<Refund> latestCommitted(UUID paymentId) {
+        return refunds.findByPaymentIdOrderByCreatedAt(paymentId).reversed().stream()
+                .filter(r -> COMMITTED.contains(r.getStatus())).findFirst();
+    }
+
+    /** After the refund's transaction committed: count it and start its workflow (or leave that to the starter). */
+    public void started(Refund refund) {
+        metrics.refundRequested();
+        try {
+            startWorkflow(refund);
+        } catch (RuntimeException e) {
+            log.warn("Could not start refund workflow for {} now; the starter will retry: {}", refund.getId(), e.getMessage());
+        }
+    }
+
+    /** Checks the amount against what's left, saves the refund and audits it. Caller holds the payment's lock. */
+    private Refund save(Payment payment, BigDecimal requested, String reason, String idempotencyKey, String hash, Actor actor) {
+        UUID paymentId = payment.getId();
+        BigDecimal committed = refunds.sumAmount(paymentId, COMMITTED);
+        BigDecimal left = payment.getAmount().subtract(committed);
+        if (left.signum() <= 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Nothing left to refund: "
+                    + committed.toPlainString() + " " + payment.getCurrency() + " is already refunded or pending");
+        }
+        BigDecimal amount = requested == null ? left : validAmount(requested, payment.getCurrency());
+        if (amount.compareTo(left) > 0) {
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "At most " + left.toPlainString() + " "
+                    + payment.getCurrency() + " can still be refunded (paid " + payment.getAmount().toPlainString()
+                    + ", refunded or pending " + committed.toPlainString() + ")");
+        }
+        Refund refund = refunds.save(new Refund(paymentId, payment.getMerchantId(), amount, payment.getCurrency(),
+                reason, actor.describe(), idempotencyKey, hash));
+        audit.record(AuditEvent.of(actor, AuditAction.REFUND_REQUESTED).merchant(payment.getMerchantId())
+                .payment(paymentId).refund(refund.getId())
+                .detail("amount", amount.toPlainString()).detail("currency", payment.getCurrency()).detail("reason", reason));
+        return refund;
     }
 
     private static BigDecimal validAmount(BigDecimal amount, String currency) {

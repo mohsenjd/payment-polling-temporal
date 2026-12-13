@@ -87,7 +87,7 @@ public class PaymentMetrics {
             registry.counter("dead.letters.replays", "outcome", outcome);
         }
         for (ReconciliationStatus status : ReconciliationStatus.values()) {
-            if (status != ReconciliationStatus.CHECKING) {
+            if (status != ReconciliationStatus.CHECKING && status != ReconciliationStatus.REFUNDING) { // not outcomes
                 registry.counter("reconciliation.outcomes", "outcome", status.name());
             }
         }

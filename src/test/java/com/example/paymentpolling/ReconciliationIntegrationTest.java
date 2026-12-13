@@ -12,6 +12,8 @@ import com.example.paymentpolling.payment.PaymentStatus;
 import com.example.paymentpolling.reconciliation.Reconciliation;
 import com.example.paymentpolling.reconciliation.ReconciliationRepository;
 import com.example.paymentpolling.reconciliation.ReconciliationStatus;
+import com.example.paymentpolling.refund.RefundRepository;
+import com.example.paymentpolling.refund.RefundStatus;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Map;
@@ -29,7 +31,7 @@ import org.springframework.http.HttpStatus;
 /**
  * Expiry, then reconciliation, then an ops decision, over real HTTP and Postgres, with seconds instead of
  * minutes: polling gives up after 1 s, the fake provider settles .98 payments after 3 s, and reconciliation
- * keeps checking for 4 s.
+ * keeps checking for 4 s; refunds settle after 0.5 s.
  */
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT, properties = {
@@ -45,6 +47,8 @@ import org.springframework.http.HttpStatus;
         "demo.reconciliation.initial-interval=300ms",
         "demo.reconciliation.max-interval=500ms",
         "demo.reconciliation.window=4s",
+        "demo.psp.fake-refund-settle-min=500ms",
+        "demo.psp.fake-refund-settle-max=500ms",
 })
 @ExtendWith(OutputCaptureExtension.class)
 class ReconciliationIntegrationTest {
@@ -59,6 +63,7 @@ class ReconciliationIntegrationTest {
     @Autowired PaymentRepository payments;
     @Autowired ReconciliationRepository reconciliations;
     @Autowired FakeMerchantController merchant;
+    @Autowired RefundRepository refunds;
 
     @Test
     void lateSuccessIsFlaggedAndAcceptingItMarksSucceededAndNotifies(CapturedOutput output) {
@@ -115,6 +120,60 @@ class ReconciliationIntegrationTest {
                 });
         assertThat(resolved.getClosedAt()).isNotNull();
         assertThat(payments.findById(id).orElseThrow().getStatus()).isEqualTo(PaymentStatus.EXPIRED);
+    }
+
+    @Test
+    void lateSuccessCanBeRefundedStraightFromTheCase(CapturedOutput output) {
+        UUID id = create("12.98");
+        awaitReconciliation(id, ReconciliationStatus.NEEDS_ACTION);
+
+        // Only ops decide: a merchant's key can't refund it from here.
+        assertThat(shop().postForEntity("/api/admin/reconciliations/" + id + "/refund", null, String.class).getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        var res = post("/api/admin/reconciliations/" + id + "/refund", Map.of("note", "customer bought elsewhere"));
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        UUID refundId = UUID.fromString((String) res.getBody().get("id"));
+        assertThat(res.getHeaders().getLocation()).hasToString("/api/payments/" + id + "/refunds/" + refundId);
+        assertThat(res.getBody()).containsEntry("status", "PENDING").containsEntry("amount", 12.98);
+
+        // A retry (say the response was lost) gets the same refund, not a second one.
+        var retry = post("/api/admin/reconciliations/" + id + "/refund", Map.of("note", "customer bought elsewhere"));
+        assertThat(retry.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(retry.getHeaders().getFirst("Idempotent-Replayed")).isEqualTo("true");
+        assertThat(retry.getBody()).containsEntry("id", refundId.toString());
+
+        Reconciliation done = awaitReconciliation(id, ReconciliationStatus.REFUNDED);
+        assertThat(done.getRefundId()).isEqualTo(refundId);
+        assertThat(done.getResolutionNote()).isEqualTo("Refunded (refund " + refundId + "): customer bought elsewhere");
+        assertThat(done.getClosedAt()).isNotNull();
+        assertThat(refunds.findByPaymentIdOrderByCreatedAt(id)).singleElement()
+                .satisfies(r -> assertThat(r.getStatus()).isEqualTo(RefundStatus.SUCCEEDED));
+        assertThat(payments.findById(id).orElseThrow().getStatus()).isEqualTo(PaymentStatus.EXPIRED); // never "sold"
+        // The merchant hears about the refund like any other.
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> assertThat(merchant.list())
+                .extracting(MerchantNotification::eventId).contains(refundId + ":SUCCEEDED"));
+        // Who decided, and the refund it made.
+        assertThat(audit.find(new AuditTrail.Query(null, id, null, null, null, null), 10, null).items())
+                .extracting(e -> e.action()).containsExactlyInAnyOrder(AuditAction.RECONCILIATION_REFUNDED, AuditAction.REFUND_REQUESTED);
+        assertThat(output).contains("ops user ops RECONCILIATION_REFUNDED merchant=m_rec payment=" + id);
+
+        // Closed: no second refund, and no accept.
+        assertThat(post("/api/admin/reconciliations/" + id + "/refund", null).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(post("/api/admin/reconciliations/" + id + "/accept", null).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    @Test
+    void onlyAPaymentTheProviderSettledCanBeRefundedFromItsCase() {
+        UUID id = create("10.99"); // never settles
+        awaitReconciliation(id, ReconciliationStatus.NEEDS_ACTION);
+
+        var res = post("/api/admin/reconciliations/" + id + "/refund", null);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat((String) res.getBody().get("detail")).contains("Only a payment the provider settled");
+        assertThat(refunds.findByPaymentIdOrderByCreatedAt(id)).isEmpty();
+        assertThat(post("/api/admin/reconciliations/" + UUID.randomUUID() + "/refund", null).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test

@@ -3,6 +3,8 @@ package com.example.paymentpolling.reconciliation;
 import org.springframework.transaction.support.TransactionTemplate;
 import com.example.paymentpolling.payment.PaymentRepository;
 import com.example.paymentpolling.payment.Payment;
+import com.example.paymentpolling.refund.Refund;
+import com.example.paymentpolling.refund.RefundService;
 import com.example.paymentpolling.audit.AuditTrail;
 import com.example.paymentpolling.audit.AuditEvent;
 import com.example.paymentpolling.audit.AuditAction;
@@ -30,9 +32,14 @@ public class ReconciliationService {
     private final PaymentRepository payments;
     private final AuditTrail audit;
     private final TransactionTemplate tx;
+    private final RefundService refunds;
+
+    /** Kept with the refund and shown to the customer in the refund email. */
+    static final String REFUND_REASON = "Your payment went through after it had timed out, so we refunded it";
 
     public ReconciliationService(ReconciliationRepository reconciliations, WorkflowClient client, PaymentRepository payments,
-                                 AuditTrail audit, TransactionTemplate tx) {
+                                 AuditTrail audit, TransactionTemplate tx, RefundService refunds) {
+        this.refunds = refunds;
         this.reconciliations = reconciliations;
         this.client = client;
         this.payments = payments;
@@ -76,6 +83,56 @@ public class ReconciliationService {
                     .merchant(merchantOf(paymentId)).detail("note", cleaned));
             signal(paymentId, wf -> wf.resolve(cleaned));
         });
+    }
+
+    public record RefundResult(Refund refund, boolean replayed) {
+    }
+
+    /**
+     * Give the money back: a full refund through the normal refund flow (provider call, polling, customer email,
+     * merchant webhook), then the case closes as REFUNDED once the refund settled, or goes back to NEEDS_ACTION if
+     * it failed. Only for a late success. Safe to retry: while the case is open, an existing pending or settled
+     * refund of the payment is reused rather than a second one made, and the workflow is told again.
+     */
+    public RefundResult refund(UUID paymentId, String note, Actor actor) {
+        String cleaned = note == null || note.isBlank() ? null : note.strip();
+        RefundResult result = tx.execute(s -> {
+            Payment payment = payments.findByIdForUpdate(paymentId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            Reconciliation r = get(paymentId);
+            if (r.getStatus() == ReconciliationStatus.REFUNDING) {
+                return new RefundResult(refunds.find(paymentId, r.getRefundId()).orElseThrow(), true);
+            }
+            if (r.getStatus() != ReconciliationStatus.NEEDS_ACTION) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Reconciliation is " + r.getStatus() + ", not NEEDS_ACTION");
+            }
+            if (!"SUCCEEDED".equals(r.getProviderStatus())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Only a payment the provider settled can be refunded from here; provider status is "
+                                + r.getProviderStatus() + ". Check with the provider, then resolve it with a note.");
+            }
+            // An earlier attempt whose signal didn't get through: same refund, tell the workflow again.
+            var earlier = refunds.latestCommitted(paymentId);
+            if (earlier.isPresent()) {
+                return new RefundResult(earlier.get(), true);
+            }
+            if (payment.getPspReference() == null) {
+                payment.assignPspReference(r.getPspReference()); // found by the reconciliation's lookup; the refund needs it
+            }
+            Refund refund = refunds.createForLateSettlement(payment, REFUND_REASON, actor);
+            audit.record(AuditEvent.of(actor, AuditAction.RECONCILIATION_REFUNDED).payment(paymentId)
+                    .merchant(payment.getMerchantId()).refund(refund.getId())
+                    .detail("amount", refund.getAmount().toPlainString()).detail("note", cleaned));
+            return new RefundResult(refund, false);
+        });
+        if (!result.replayed()) {
+            refunds.started(result.refund());
+        }
+        // After the commit, so the workflow always finds the refund. If this fails, the refund is still made and a
+        // retry of this call tells the workflow (above).
+        String refundId = result.refund().getId().toString();
+        signal(paymentId, wf -> wf.refund(refundId, cleaned));
+        return result;
     }
 
     private String merchantOf(UUID paymentId) {

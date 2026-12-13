@@ -6,6 +6,8 @@ import com.example.paymentpolling.payment.PaymentRepository;
 import com.example.paymentpolling.payment.PaymentStatus;
 import com.example.paymentpolling.reconciliation.ReconciliationRepository;
 import com.example.paymentpolling.reconciliation.ReconciliationStatus;
+import com.example.paymentpolling.refund.RefundRepository;
+import com.example.paymentpolling.refund.RefundStatus;
 import io.temporal.activity.Activity;
 import io.temporal.failure.ApplicationFailure;
 import io.temporal.spring.boot.ActivityImpl;
@@ -26,9 +28,11 @@ public class ReconciliationActivitiesImpl implements ReconciliationActivities {
     private final PaymentRepository payments;
     private final TransactionTemplate tx;
     private final PaymentMetrics metrics;
+    private final RefundRepository refunds;
 
     public ReconciliationActivitiesImpl(ReconciliationRepository reconciliations, PaymentRepository payments,
-                                        TransactionTemplate tx, PaymentMetrics metrics) {
+                                        TransactionTemplate tx, PaymentMetrics metrics, RefundRepository refunds) {
+        this.refunds = refunds;
         this.reconciliations = reconciliations;
         this.payments = payments;
         this.tx = tx;
@@ -91,6 +95,35 @@ public class ReconciliationActivitiesImpl implements ReconciliationActivities {
         if (updated == 1) {
             metrics.reconciliationOutcome(ReconciliationStatus.RESOLVED);
             log.info("Reconciliation of {} resolved: {}", paymentId, note);
+        }
+    }
+
+    @Override
+    public void startRefunding(String paymentId, String refundId) {
+        if (tx.execute(s -> reconciliations.startRefunding(UUID.fromString(paymentId), UUID.fromString(refundId), Instant.now())) == 1) {
+            log.info("Reconciliation of {}: refunding (refund {})", paymentId, refundId);
+        }
+    }
+
+    @Override
+    public RefundCheck checkRefund(String refundId) {
+        return refunds.findById(UUID.fromString(refundId))
+                .map(r -> new RefundCheck(r.getStatus(), r.getFailureReason()))
+                .orElse(new RefundCheck(RefundStatus.FAILED, "refund " + refundId + " does not exist"));
+    }
+
+    @Override
+    public void finishRefunding(String paymentId, String note) {
+        if (tx.execute(s -> reconciliations.finishRefunding(UUID.fromString(paymentId), note, Instant.now())) == 1) {
+            metrics.reconciliationOutcome(ReconciliationStatus.REFUNDED);
+            log.info("Reconciliation of {} closed: {}", paymentId, note);
+        }
+    }
+
+    @Override
+    public void refundFailed(String paymentId, String detail) {
+        if (tx.execute(s -> reconciliations.refundFailed(UUID.fromString(paymentId), detail, Instant.now())) == 1) {
+            log.warn("Reconciliation of {} needs a decision again: {}", paymentId, detail);
         }
     }
 }

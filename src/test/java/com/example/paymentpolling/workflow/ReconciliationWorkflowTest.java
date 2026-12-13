@@ -11,6 +11,7 @@ import static org.mockito.Mockito.*;
 import com.example.paymentpolling.psp.PspPaymentResponse;
 import com.example.paymentpolling.psp.PspStatus;
 import com.example.paymentpolling.reconciliation.ReconciliationStatus;
+import com.example.paymentpolling.refund.RefundStatus;
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowOptions;
 import io.temporal.client.WorkflowStub;
@@ -151,6 +152,63 @@ class ReconciliationWorkflowTest {
     }
 
     @Test
+    void refundDecisionWaitsForTheRefundToSettleThenClosesAsRefunded() {
+        when(psp.fetchStatus("psp_1")).thenReturn(status(PspStatus.SUCCEEDED));
+        when(db.checkRefund("r1")).thenReturn(new RefundCheck(RefundStatus.PENDING, null), new RefundCheck(RefundStatus.PENDING, null),
+                new RefundCheck(RefundStatus.SUCCEEDED, null));
+
+        WorkflowStub stub = start("psp_1");
+        awaitPhase(stub, "NEEDS_ACTION");
+        stub.signal("refund", "r1", "customer asked for the money back");
+        stub.signal("refund", "r1", "customer asked for the money back"); // a retried request: ignored
+        stub.signal("accept");                                             // too late: a refund is under way
+        stub.getResult(Void.class);
+
+        var order = inOrder(db);
+        order.verify(db).startRefunding(paymentId, "r1");
+        order.verify(db, times(3)).checkRefund("r1");
+        order.verify(db).finishRefunding(paymentId, "Refunded (refund r1): customer asked for the money back");
+        verify(db, never()).acceptLateSuccess(anyString());
+        verify(db, never()).refundFailed(anyString(), anyString());
+        verifyNoInteractions(notifications); // the refund's own workflow tells customer and merchant
+    }
+
+    @Test
+    void failedRefundNeedsADecisionAgainAndASecondRefundCanFollow() {
+        when(psp.fetchStatus("psp_1")).thenReturn(status(PspStatus.SUCCEEDED));
+        when(db.checkRefund("r1")).thenReturn(new RefundCheck(RefundStatus.FAILED, "card closed"));
+        when(db.checkRefund("r2")).thenReturn(new RefundCheck(RefundStatus.SUCCEEDED, null));
+
+        WorkflowStub stub = start("psp_1");
+        awaitPhase(stub, "NEEDS_ACTION");
+        stub.signal("refund", "r1", null);
+        verifyEventually(() -> verify(db).refundFailed(eq(paymentId), contains("Refund r1 failed (card closed)")));
+        assertThat(stub.query("phase", String.class)).isEqualTo("NEEDS_ACTION");
+
+        stub.signal("refund", "r1", null); // a late retry of the failed attempt: ignored
+        stub.signal("refund", "r2", null);
+        stub.getResult(Void.class);
+
+        verify(db, times(1)).startRefunding(paymentId, "r1");
+        verify(db).startRefunding(paymentId, "r2");
+        verify(db).finishRefunding(paymentId, "Refunded (refund r2)");
+    }
+
+    @Test
+    void refundIsOnlyForALateSuccess() {
+        when(psp.fetchStatus("psp_1")).thenReturn(status(PspStatus.PROCESSING));
+
+        WorkflowStub stub = start("psp_1");
+        awaitPhase(stub, "NEEDS_ACTION");
+        stub.signal("refund", "r1", null); // ignored: the provider never confirmed the money
+        stub.signal("resolve", "cancelled at provider");
+        stub.getResult(Void.class);
+
+        verify(db, never()).startRefunding(anyString(), anyString());
+        verify(db).resolve(paymentId, "cancelled at provider");
+    }
+
+    @Test
     void providerOutageDuringCheckDoesNotFailTheWorkflow() {
         when(psp.fetchStatus("psp_1"))
                 .thenThrow(new RuntimeException("503"))
@@ -181,6 +239,21 @@ class ReconciliationWorkflowTest {
             env.sleep(Duration.ofMinutes(5));
         }
         assertThat(stub.query("phase", String.class)).isEqualTo(phase);
+    }
+
+    /** Lets the workflow run (skipping time) until the check passes. */
+    private void verifyEventually(Runnable check) {
+        AssertionError last = null;
+        for (int i = 0; i < 100; i++) {
+            try {
+                check.run();
+                return;
+            } catch (AssertionError e) {
+                last = e;
+                env.sleep(Duration.ofSeconds(5));
+            }
+        }
+        throw last;
     }
 
     private static PspPaymentResponse status(PspStatus s) {

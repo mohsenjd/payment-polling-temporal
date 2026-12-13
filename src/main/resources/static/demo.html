@@ -149,7 +149,7 @@ a{color:var(--teal)}
         <g class="node" data-n="email"><rect x="640" y="111" width="205" height="50" rx="8"/><text x="742" y="133" text-anchor="middle">Customer email</text><text class="sub" x="742" y="149" text-anchor="middle">Mailpit</text></g>
         <g class="node" data-n="hook"><rect x="640" y="185" width="205" height="50" rx="8"/><text x="742" y="207" text-anchor="middle">Merchant webhook</text><text class="sub" x="742" y="223" text-anchor="middle">signed, retried until delivered</text></g>
         <g class="node" data-n="rec"><rect x="420" y="230" width="145" height="50" rx="8"/><text x="492" y="252" text-anchor="middle">Reconciliation</text><text class="sub" x="492" y="268" text-anchor="middle">after expiry only</text></g>
-        <g class="node" data-n="ops"><rect x="640" y="250" width="205" height="44" rx="8"/><text x="742" y="270" text-anchor="middle">Ops decision</text><text class="sub" x="742" y="285" text-anchor="middle">accept or resolve</text></g>
+        <g class="node" data-n="ops"><rect x="640" y="250" width="205" height="44" rx="8"/><text x="742" y="270" text-anchor="middle">Ops decision</text><text class="sub" x="742" y="285" text-anchor="middle">accept, refund or resolve</text></g>
       </svg>
       <div class="legend"><span><i style="border-color:#0b5d63;background:#cfe6e6"></i>happening now</span><span><i style="border-color:#0b5d63;background:#e6f1f1"></i>done</span><span><i style="border-color:#a3402c;background:#f8ece9"></i>needs a person</span></div>
       <div class="status-line" id="statusline"><span class="muted">No payment yet. Pay on the left to start.</span></div>
@@ -173,9 +173,10 @@ a{color:var(--teal)}
       <dl class="kv" id="recInfo"><dt>Status</dt><dd>waiting for the reconciliation to start…</dd></dl>
       <div class="actions" id="opsActions" hidden>
         <button id="accept">Accept late success</button>
-        <input type="text" id="note" placeholder="Note, e.g. refunded at provider, ref re_123" style="flex:1;min-width:220px" aria-label="Resolution note">
+        <button id="recRefund">Refund customer</button>
+        <input type="text" id="note" placeholder="Note, e.g. customer already bought elsewhere" style="flex:1;min-width:220px" aria-label="Note">
         <button id="resolve">Resolve with note</button>
-        <div class="hint">Accept: the provider confirmed the money moved, so mark the payment SUCCEEDED and tell the customer and merchant. Resolve: handled another way, such as a refund.</div>
+        <div class="hint">Accept: the provider confirmed the money moved, so mark the payment SUCCEEDED and tell the customer and merchant. Refund: give the money back through our own refund flow; the case closes once the refund settles (the note is optional). Resolve: handled another way, outside this system.</div>
       </div>
     </section>
 
@@ -249,7 +250,12 @@ function processingScreen() {
 function finalScreen() {
   const s = st.status, late = st.rec === 'ACCEPTED';
   const r = st.refund;
-  if (s === 'SUCCEEDED' && r) screen(r.status === 'SUCCEEDED'
+  if (s === 'EXPIRED' && r) screen(r.status === 'SUCCEEDED'
+      ? `<div class="badge ok">↩</div><div class="big">Refunded</div><p class="muted">Your bank charged you after we had timed out, so we gave the ${esc(money(st.scenario))} back. Please place the order again if you still want it.</p>${again}`
+      : r.status === 'FAILED'
+      ? `<div class="badge bad">✕</div><div class="big">Refund failed</div><p class="muted">We are looking into it and will contact you.</p>${again}`
+      : `<div class="spinner" aria-hidden="true"></div><div class="big">Refunding your payment</div><p class="muted">Your bank charged you after we had timed out. We are giving the money back…</p>`);
+  else if (s === 'SUCCEEDED' && r) screen(r.status === 'SUCCEEDED'
       ? `<div class="badge ok">↩</div><div class="big">Refunded</div><p class="muted">${esc(money(st.scenario))} is on its way back to your card.</p>${again}`
       : r.status === 'FAILED'
       ? `<div class="badge bad">✕</div><div class="big">Refund failed</div><p class="muted">The shop will contact you. You were not refunded yet.</p>${again}`
@@ -322,7 +328,7 @@ async function tick() {
     statusLine();
     if (st.status === 'PENDING') processingScreen();
     const settled = st.status !== 'PENDING' && st.hooks.size > 0 && st.mails.size > 0;
-    const recClosed = st.status !== 'EXPIRED' || ['CONFIRMED_UNPAID','NOT_AT_PROVIDER','ACCEPTED','RESOLVED'].includes(st.rec);
+    const recClosed = st.status !== 'EXPIRED' || ['CONFIRMED_UNPAID','NOT_AT_PROVIDER','ACCEPTED','RESOLVED','REFUNDED'].includes(st.rec);
     const refundDone = !st.refund || (st.refund.status !== 'PENDING' && st.mails.size >= 2 && st.hooks.size >= 2);
     if (refundDone && (settled && recClosed && st.rec !== 'ACCEPTED' || (st.rec === 'ACCEPTED' && st.mails.size >= 2 && st.hooks.size >= 2))) {
       if (!st.done) { st.done = true; log('workflow','System','Nothing left to do for this payment', 'Every workflow involved has finished. Its full history (every poll, retry, timer and signal) stays in the Temporal UI.'); light([],[]); }
@@ -458,20 +464,30 @@ async function checkRec() {
       NOT_AT_PROVIDER:['Closed by itself: the provider never had this payment', r.detail, ['rec'], []],
       ACCEPTED:['Ops accepted the late success', 'The payment is now SUCCEEDED, and the customer and merchant are told: a second email and a payment.succeeded webhook.', ['ops','db'], ['wf-db']],
       RESOLVED:['Ops resolved it with a note', r.resolutionNote || '', ['ops'], []],
+      REFUNDING:['Reconciliation is waiting for the refund to settle', 'The refund has its own workflow (provider call, polling, email, webhook). The reconciliation workflow only checks its outcome: settled closes the case, failed puts it back to ops. Nobody can accept it meanwhile.', ['rec'], []],
+      REFUNDED:['Case closed: refunded', r.resolutionNote || '', ['rec'], []],
     }[r.status];
-    if (text) { log(r.status === 'NEEDS_ACTION' || prev === 'NEEDS_ACTION' ? 'ops' : 'workflow', r.status === 'NEEDS_ACTION' || prev === 'NEEDS_ACTION' ? 'Ops' : 'Reconciliation', text[0], text[1], `reconciliation ${r.status}${r.providerStatus?` · provider ${r.providerStatus}`:''}`); light(text[2], text[3]); }
+    const byOps = r.status === 'NEEDS_ACTION' || (prev === 'NEEDS_ACTION' && r.status !== 'REFUNDING');
+    if (text) { log(byOps ? 'ops' : 'workflow', byOps ? 'Ops' : 'Reconciliation', text[0], text[1], `reconciliation ${r.status}${r.providerStatus?` · provider ${r.providerStatus}`:''}`); light(text[2], text[3]); }
     alertNode('ops', r.status === 'NEEDS_ACTION');
     if (r.status === 'ACCEPTED' && st.status === 'SUCCEEDED') finalScreen();
     if (r.status === 'ACCEPTED') { $('wflink').href = `${TEMPORAL}/namespaces/default/workflows/reconcile-${st.id}`; }
   }
   $('recInfo').innerHTML = `<dt>Status</dt><dd><b>${esc(r.status)}</b></dd><dt>Provider says</dt><dd>${esc(r.providerStatus || 'asking…')}</dd>${r.detail?`<dt>Detail</dt><dd>${esc(r.detail)}</dd>`:''}<dt>Workflow</dt><dd><a href="${TEMPORAL}/namespaces/default/workflows/reconcile-${st.id}" target="_blank" rel="noopener">reconcile-${esc(st.id.slice(0,8))}… ↗</a></dd>`;
   $('opsActions').hidden = r.status !== 'NEEDS_ACTION';
-  $('accept').hidden = r.providerStatus !== 'SUCCEEDED';
+  $('accept').hidden = $('recRefund').hidden = r.providerStatus !== 'SUCCEEDED';
 }
 async function opsCall(path, body) {
   const res = await fetch(`/api/admin/reconciliations/${st.id}/${path}`, {method:'POST', headers:{...auth(), 'Content-Type':'application/json'}, body: body ? JSON.stringify(body) : null});
   if (res.status === 202) {
-    log('ops','Ops', path === 'accept' ? 'Ops clicked "Accept late success"' : 'Ops resolved it with a note', 'The API sends a signal to the waiting reconciliation workflow, which makes the change durably. Logged with who did it.', `POST /api/admin/reconciliations/${st.id.slice(0,8)}…/${path} → 202 (user ${$('opsUser').value})`);
+    if (path === 'refund') {
+      const b = await res.json();
+      log('ops','Ops','Ops clicked "Refund customer"', 'One transaction saves a full refund (PENDING) and the audit event; then its refund workflow starts and the reconciliation workflow is told to watch it. The payment stays EXPIRED: the sale never happened. A retry returns the same refund.', `POST /api/admin/reconciliations/${st.id.slice(0,8)}…/refund → 202, refund ${b.id} (user ${$('opsUser').value})`);
+      st.refund = {id: b.id, status: 'PENDING'}; st.done = false; finalScreen();
+      $('wflink').href = `${TEMPORAL}/namespaces/default/workflows/refund-${b.id}`;
+    } else {
+      log('ops','Ops', path === 'accept' ? 'Ops clicked "Accept late success"' : 'Ops resolved it with a note', 'The API sends a signal to the waiting reconciliation workflow, which makes the change durably. Logged with who did it.', `POST /api/admin/reconciliations/${st.id.slice(0,8)}…/${path} → 202 (user ${$('opsUser').value})`);
+    }
     light(['ops','rec'], []); $('opsActions').hidden = true;
     if (!timer) timer = setInterval(tick, 1000);
   } else {
@@ -480,6 +496,7 @@ async function opsCall(path, body) {
   }
 }
 $('accept').onclick = () => opsCall('accept');
+$('recRefund').onclick = () => { const n = $('note').value.trim(); opsCall('refund', n ? {note: n} : null); };
 $('resolve').onclick = () => { const n = $('note').value.trim(); if (!n) { $('note').focus(); return; } opsCall('resolve', {note: n}); };
 
 // ---------- actions ----------

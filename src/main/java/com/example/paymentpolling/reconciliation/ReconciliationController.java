@@ -4,12 +4,15 @@ import org.springframework.security.core.Authentication;
 import com.example.paymentpolling.audit.Actor;
 import java.util.List;
 import java.util.UUID;
+import com.example.paymentpolling.refund.RefundView;
+import java.net.URI;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 /**
  * Ops endpoints for expired payments, keyed by payment id. Require the ops account (HTTP Basic, see SecurityConfig);
- * every decision is recorded in the audit trail (and the {@code audit} log) with who made it. accept/resolve answer 202: the waiting workflow applies the decision a moment later.
+ * every decision is recorded in the audit trail (and the {@code audit} log) with who made it. accept/resolve/refund answer
+ * 202: the waiting workflow applies the decision a moment later.
  */
 @RestController
 @RequestMapping("/api/admin/reconciliations")
@@ -46,5 +49,25 @@ public class ReconciliationController {
                                         Authentication user) {
         service.resolve(paymentId, body == null ? null : body.note(), Actor.of(user));
         return ResponseEntity.accepted().build();
+    }
+
+    public record RefundDecision(String note) {
+    }
+
+    /**
+     * 202 with the refund (PENDING), and its location under the payment. The case is REFUNDING until the refund
+     * settles, then REFUNDED; if the refund fails it is NEEDS_ACTION again. A retry returns the same refund with
+     * {@code Idempotent-Replayed: true}.
+     */
+    @PostMapping("/{paymentId}/refund")
+    public ResponseEntity<RefundView> refund(@PathVariable UUID paymentId, @RequestBody(required = false) RefundDecision body,
+                                             Authentication user) {
+        var result = service.refund(paymentId, body == null ? null : body.note(), Actor.of(user));
+        var response = ResponseEntity.accepted()
+                .location(URI.create("/api/payments/" + paymentId + "/refunds/" + result.refund().getId()));
+        if (result.replayed()) {
+            response.header("Idempotent-Replayed", "true");
+        }
+        return response.body(RefundView.of(result.refund()));
     }
 }

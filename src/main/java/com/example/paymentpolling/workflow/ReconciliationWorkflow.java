@@ -8,7 +8,8 @@ import io.temporal.workflow.WorkflowMethod;
 /**
  * One instance per EXPIRED payment: finds out what the provider really did with it. A decline or a payment
  * the provider never had is closed automatically. A late success (money moved after we told everyone we
- * could not confirm it), or no final status even now, waits for a person to {@link #accept} or {@link #resolve}.
+ * could not confirm it), or no final status even now, waits for a person to {@link #accept}, {@link #refund} or
+ * {@link #resolve}.
  */
 @WorkflowInterface
 public interface ReconciliationWorkflow {
@@ -32,7 +33,14 @@ public interface ReconciliationWorkflow {
     @SignalMethod
     void resolve(String note);
 
-    /** CHECKING, NEEDS_ACTION, ACCEPTING, or the final status. */
+    /**
+     * Ops: give the money back. The refund (already saved, its own workflow started) is watched until it settles: then
+     * the case is REFUNDED; if it fails, the case needs a decision again. Only after a late success.
+     */
+    @SignalMethod
+    void refund(String refundId, String note);
+
+    /** CHECKING, NEEDS_ACTION, ACCEPTING, REFUNDING, or the final status. */
     @QueryMethod
     String phase();
 }

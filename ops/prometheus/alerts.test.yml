@@ -265,8 +265,8 @@ tests:
                 The provider settled a payment after we expired it (money moved, customer was told we could not
                 confirm it), or still has no final status. List: GET /api/admin/reconciliations?status=NEEDS_ACTION.
                 Accept a late success (POST /api/admin/reconciliations/{paymentId}/accept: marks it SUCCEEDED and
-                notifies customer and merchant), or refund it at the provider and resolve with a note
-                (POST /api/admin/reconciliations/{paymentId}/resolve).
+                notifies customer and merchant), refund it (POST .../{paymentId}/refund: full refund through our
+                refund flow, the case closes when it settles), or resolve with a note (POST .../{paymentId}/resolve).
 
   - name: provider error rate over 25% for 5 minutes
     interval: 1m

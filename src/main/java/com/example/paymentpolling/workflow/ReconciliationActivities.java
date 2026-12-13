@@ -20,4 +20,16 @@ public interface ReconciliationActivities {
     boolean acceptLateSuccess(String paymentId);
 
     void resolve(String paymentId, String note);
+
+    /** NEEDS_ACTION → REFUNDING with this refund. */
+    void startRefunding(String paymentId, String refundId);
+
+    /** The refund's current status; FAILED if it does not exist. */
+    RefundCheck checkRefund(String refundId);
+
+    /** REFUNDING → REFUNDED (closed). */
+    void finishRefunding(String paymentId, String note);
+
+    /** REFUNDING → NEEDS_ACTION, saying why. */
+    void refundFailed(String paymentId, String detail);
 }

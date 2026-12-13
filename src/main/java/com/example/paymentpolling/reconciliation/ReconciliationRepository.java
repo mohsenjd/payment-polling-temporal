@@ -43,6 +43,36 @@ public interface ReconciliationRepository extends JpaRepository<Reconciliation, 
     int close(@Param("id") UUID paymentId, @Param("status") ReconciliationStatus status, @Param("note") String note,
               @Param("now") Instant now);
 
+    /** NEEDS_ACTION → REFUNDING with the refund that is now at the provider. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update Reconciliation r
+               set r.status = com.example.paymentpolling.reconciliation.ReconciliationStatus.REFUNDING,
+                   r.refundId = :refundId, r.updatedAt = :now, r.version = r.version + 1
+             where r.paymentId = :id and r.status = com.example.paymentpolling.reconciliation.ReconciliationStatus.NEEDS_ACTION
+            """)
+    int startRefunding(@Param("id") UUID paymentId, @Param("refundId") UUID refundId, @Param("now") Instant now);
+
+    /** REFUNDING → REFUNDED (closed), once the refund settled. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update Reconciliation r
+               set r.status = com.example.paymentpolling.reconciliation.ReconciliationStatus.REFUNDED,
+                   r.resolutionNote = :note, r.updatedAt = :now, r.closedAt = :now, r.version = r.version + 1
+             where r.paymentId = :id and r.status = com.example.paymentpolling.reconciliation.ReconciliationStatus.REFUNDING
+            """)
+    int finishRefunding(@Param("id") UUID paymentId, @Param("note") String note, @Param("now") Instant now);
+
+    /** REFUNDING → NEEDS_ACTION again: the refund failed, so a person decides once more. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update Reconciliation r
+               set r.status = com.example.paymentpolling.reconciliation.ReconciliationStatus.NEEDS_ACTION,
+                   r.detail = :detail, r.updatedAt = :now, r.version = r.version + 1
+             where r.paymentId = :id and r.status = com.example.paymentpolling.reconciliation.ReconciliationStatus.REFUNDING
+            """)
+    int refundFailed(@Param("id") UUID paymentId, @Param("detail") String detail, @Param("now") Instant now);
+
     long countByStatus(ReconciliationStatus status);
 
     List<Reconciliation> findTop200ByOrderByCreatedAtDesc();

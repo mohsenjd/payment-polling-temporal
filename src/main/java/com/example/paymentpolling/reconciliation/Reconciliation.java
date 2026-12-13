@@ -36,6 +36,9 @@ public class Reconciliation {
 
     private Instant closedAt;
 
+    /** The latest refund made from this case (REFUNDING, REFUNDED, or a failed one back in NEEDS_ACTION). */
+    private UUID refundId;
+
     @Version
     private long version;
 
@@ -51,4 +54,5 @@ public class Reconciliation {
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
     public Instant getClosedAt() { return closedAt; }
+    public UUID getRefundId() { return refundId; }
 }

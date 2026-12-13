@@ -119,7 +119,7 @@ the pod restarts until it is). After startup, a Temporal outage does not block t
 **Demo page:** open http://localhost:8080/demo.html. It plays a shop's checkout on the left (pick a scenario,
 pay) and explains, live, what happens in the system on the right: the API's answer, the workflow's provider
 checks, the final status, the customer's email (read from Mailpit) and the merchant's webhook, and, for
-expired payments, reconciliation with an ops console to accept or resolve. `demo.html?payment=<id>` follows a
+expired payments, reconciliation with an ops console to accept, refund or resolve. `demo.html?payment=<id>` follows a
 payment created elsewhere, e.g. with curl.
 
 Create payments. The fake provider decides the outcome from the cents:
@@ -229,7 +229,7 @@ cancel or refund it (support; cancels and refunds are recorded in the [audit tra
 
 `/actuator/health` and `/actuator/info` stay open for load balancers and probes, and so do the two fakes and the
 demo page. No session cookie is issued, so every call carries its credentials; CSRF
-protection is off for that reason. Every admin decision (accept, resolve, replay) is recorded in the
+protection is off for that reason. Every admin decision (accept, refund, resolve, replay) is recorded in the
 [audit trail](#audit-trail) with the user who made it. The app logs a warning at startup while a demo password is in use.
 
 **Wrong passwords are limited per address.** There's no login page: with Basic every request is a login, so the
@@ -315,7 +315,7 @@ Every action someone takes on purpose is recorded in `audit_events` (migration V
 | Action | By |
 |---|---|
 | `PAYMENT_CANCEL_REQUESTED`, `REFUND_REQUESTED` | merchant or ops (support) |
-| `LATE_SUCCESS_ACCEPTED`, `RECONCILIATION_RESOLVED` | ops |
+| `LATE_SUCCESS_ACCEPTED`, `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED` | ops |
 | `DEAD_LETTER_REPLAY_STARTED`, `DEAD_LETTER_RESOLVED` | ops |
 | `API_KEY_CREATED`, `API_KEY_REVOKED` | ops |
 
@@ -391,26 +391,54 @@ it looks the payment up by our own id.
 
 Nothing changes a final payment automatically: the customer may already have paid again, so accepting
 a late success blindly could charge them twice. The workflow waits (for days if need be, at no cost)
-for one of two decisions:
+for one of three decisions:
 
 ```bash
 curl -s -u ops:ops-change-me 'localhost:8080/api/admin/reconciliations?status=NEEDS_ACTION'
 curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/reconciliations/<paymentId>/accept     # keep the sale, 202
+curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/reconciliations/<paymentId>/refund \
+  -H 'Content-Type: application/json' -d '{"note":"customer already paid again"}'            # give it back, 202
 curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/reconciliations/<paymentId>/resolve \
-  -H 'Content-Type: application/json' -d '{"note":"refunded at provider, ref re_123"}'
+  -H 'Content-Type: application/json' -d '{"note":"cancelled at provider, ref 123"}'
 ```
 
 - **accept** (late success only, otherwise `409`): the payment goes `EXPIRED` → `SUCCEEDED`, and the
   customer gets "Your payment was successful" and the merchant a `payment.succeeded` webhook (event id
   `<paymentId>:SUCCEEDED`, distinct from the earlier `:EXPIRED` one), with the usual retries and dead letters.
-- **resolve** (note required): closes it, e.g. after refunding or cancelling at the provider. The payment stays `EXPIRED`.
+- **refund** (late success only, otherwise `409`; note optional): gives the money back through the normal
+  [refund](#refunds) flow, for a customer who already paid again or no longer wants the order. See below.
+- **resolve** (note required): closes it after handling it another way, outside this system, e.g. cancelling at
+  the provider. The payment stays `EXPIRED`.
 
-A late success the customer doesn't want (they already paid again): accept it, then refund it through the API (see
-[Refunds](#refunds)). The customer is told it went through, then that the money is on its way back.
+**Refunding from the case.** One transaction locks the payment, checks the case is `NEEDS_ACTION` with a late
+success, saves a full refund (`PENDING`) and records `RECONCILIATION_REFUNDED` and `REFUND_REQUESTED` in the audit
+trail. After the commit the refund's own workflow starts (provider call, polling, "Your refund of … is on its way"
+email, `refund.succeeded` webhook, retries, dead letters), and the reconciliation workflow is signalled to watch it:
+
+```
+NEEDS_ACTION ──refund──► REFUNDING ──refund settled──► REFUNDED (closed, note says which refund)
+      ▲                      │
+      └──── refund failed ───┘   detail says why; refund again, accept, or resolve
+```
+
+- The answer is `202` with the refund and its `Location` under the payment
+  (`/api/payments/<id>/refunds/<refundId>`), so the merchant can read it with its own key too.
+- **Safe to retry, no key needed.** While the case is open, a retry returns the refund already made
+  (`Idempotent-Replayed: true`) and signals the workflow again; the workflow ignores a second signal for the
+  same refund. If the signal is lost after the commit, the refund still happens and the retry tells the workflow.
+- Accept and resolve are refused while the refund is at the provider (`409`, and the workflow ignores them).
+- The payment stays `EXPIRED`: the sale never happened. It is the only refund that isn't of a `SUCCEEDED` payment;
+  the merchant API still refuses that (`409`).
+- If the payment expired before we got the provider's reference, the reference the reconciliation found is saved
+  on the payment, since the refund needs it.
+- The reconciliation workflow checks the refund's status in our database (soon at first, then backing off to
+  `max-interval`), rather than the refund workflow knowing about reconciliations.
+- `REFUNDING` doesn't count as needing action, so `PaymentNeedsReconciliation` clears once ops decide.
 
 ## Refunds
 
-Only a `SUCCEEDED` payment can be refunded, in full or in parts, never more in total than was paid:
+Only a `SUCCEEDED` payment can be refunded, in full or in parts, never more in total than was paid (an expired
+payment the provider settled late is refunded from its [reconciliation](#reconciliation) instead):
 
 ```bash
 KEY='Authorization: Bearer demo-key-m_123'
@@ -502,9 +530,15 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
 - `PaymentActivitiesImplTest`: DB activities are idempotent and fail loudly for unknown payments.
 - `ReconciliationWorkflowTest` (time-skipping): a late decline closes itself; a never-submitted payment is looked
   up for the whole window; a late success waits days for a person, then accept marks it and notifies; an
-  unconfirmed one can't be accepted, only resolved; a reference the provider no longer knows is flagged as such.
+  unconfirmed one can't be accepted, only resolved; a reference the provider no longer knows is flagged as such;
+  a refund decision waits for the refund to settle, then closes as `REFUNDED` (retried signals and a late accept
+  ignored); a failed refund puts the case back to `NEEDS_ACTION` and a second refund can follow; an unconfirmed
+  one can't be refunded from the case.
 - `ReconciliationIntegrationTest`: `.98` expires, settles late, is flagged, accepted → `SUCCEEDED` and the merchant
-  gets both events; `.99` is flagged, refused for accept with a reason, resolved with a note.
+  gets both events; `.99` is flagged, refused for accept with a reason, resolved with a note. Another `.98` is
+  refunded from its case: `202` with the refund, a retry gets the same one, the case ends `REFUNDED` with the
+  refund `SUCCEEDED`, the payment still `EXPIRED`, a `refund.succeeded` webhook, both audit events, and then `409`
+  for another refund or accept; a merchant key can't do it, and `.99` can't be refunded from its case.
 - `NotificationReplayWorkflowTest`: a replay that succeeds closes the dead letter; one that gives up
   again keeps it open with the new error; a refund's dead letter re-sends the refund's event.
 - `RefundWorkflowTest`: send, record the reference, poll until settled, notify; a provider failure or refusal is
@@ -566,10 +600,9 @@ and the Hibernate schema validation are exercised on every build.
 - Set the `ProviderSlow` threshold and the histogram buckets from your provider's real latency; the client timeouts (3 s connect, 10 s read) must stay below the 15 s activity timeout.
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) with MFA, and per-person accounts so the audit trail names a person, not `ops`.
 - Run the app as a database user that may only `INSERT` and `SELECT` on `audit_events` (the table's owner could drop its triggers), ship events to long-term storage, and decide how long to keep them.
-- Refund a late success straight from its reconciliation (today: accept, then refund), and resolve it when the refund settles.
 - Let merchants create and rotate their own API keys from a dashboard (today ops do it through the admin API), and expire keys that haven't been used for months.
 - The rate limit is per app instance: with N instances a merchant gets up to N times its limit. Share it through Redis or enforce it at the API gateway. The same goes for the per-address limit on failed authentications; also limit at the gateway or WAF, which sees addresses before they reach any app instance, and set `trusted-proxies` to your load balancer's addresses. The limit on wrong ops passwords is per instance too.
-- Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start.
+- Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start. Refunding from a reconciliation needed no version: it only adds a signal and code after the wait, so a waiting case's history replays unchanged.
 - Raise `unknown-reference-limit` if your provider's reads can lag right after a create (a fresh reference may 404 briefly).
 - For very large change volumes, signal in batches or with `SignalWithStart`, and size `page-size` / `sync-interval` against the provider's rate limit.
 - Load the per-merchant webhook secrets from a secret manager, not `application.yml`, and give each merchant a way to fetch and rotate its own.
