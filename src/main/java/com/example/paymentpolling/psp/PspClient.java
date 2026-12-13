@@ -23,8 +23,8 @@ public class PspClient {
 
     public PspClient(RestClient.Builder builder, @Value("${demo.psp.base-url}") String baseUrl) {
         var factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(3));
-        factory.setReadTimeout(Duration.ofSeconds(10));
+        factory.setConnectTimeout(com.example.paymentpolling.workflow.CallTimeouts.CONNECT);
+        factory.setReadTimeout(com.example.paymentpolling.workflow.CallTimeouts.READ);
         this.http = builder.baseUrl(baseUrl).requestFactory(factory).build();
     }
 

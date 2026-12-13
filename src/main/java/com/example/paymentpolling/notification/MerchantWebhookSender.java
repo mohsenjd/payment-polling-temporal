@@ -29,8 +29,8 @@ public class MerchantWebhookSender {
                                  WebhookSecrets secrets) {
         this.policy = policy;
         var factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(3));
-        factory.setReadTimeout(Duration.ofSeconds(10));
+        factory.setConnectTimeout(com.example.paymentpolling.workflow.CallTimeouts.CONNECT);
+        factory.setReadTimeout(com.example.paymentpolling.workflow.CallTimeouts.READ);
         this.http = builder.requestFactory(factory).build();
         this.json = json;
         this.secrets = secrets;

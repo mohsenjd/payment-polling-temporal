@@ -664,6 +664,9 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   its chargeback id, the payment and the list show the chargeback, refunds are `409` for the merchant and support,
   `refundable` is 0, the merchant's audit trail has it by `"provider"`; a re-run records and sends nothing new; a
   webhook that gives up is dead-lettered with its chargeback and replayed through the admin API.
+- `ConfigRulesTest`: the shipped `application.yml` binds; each setting that can't work (one bad value at a time)
+  stops startup with a message naming the setting, its value and the rule; the HTTP timeouts stay below the
+  activity timeout.
 - `RefundWorkflowTest`: send, record the reference, poll until settled, notify; a provider failure or refusal is
   `FAILED` with its reason; outages are retried; no deadline (it outlasts the payment timeout); a webhook that
   gives up is dead-lettered with its refund.
@@ -712,6 +715,25 @@ and the Hibernate schema validation are exercised on every build.
 | Bulk feed: one sync worker | Fixed workflow ID `psp-sync`: every app instance tries to start it, exactly one runs, and it survives instance restarts. |
 | Bulk feed down | Payments fall back to their own (slow) polling, so a broken feed delays results instead of losing them. |
 
+### Settings checked at startup
+
+A setting that can't work stops the app at startup, rather than failing quietly later. The message names the
+setting, its value and the rule, e.g. `demo.notifications.max-interval (1s) must not be below the first retry's
+wait (2s): Temporal refuses a retry policy whose cap is below its first interval, so no email or webhook would go out`.
+
+| Settings | Rule |
+|---|---|
+| `demo.notifications.max-interval`, `retry-window` | at least the first retry's wait (2 s); without it Temporal refuses every notification |
+| `demo.polling.*`, `demo.polling.bulk.fallback.*`, `demo.reconciliation.*` | intervals above 0; `max-interval` not below `initial-interval`; `backoff-coefficient` at least 1 |
+| `demo.polling.timeout` | longer than `initial-interval`, or every payment expires before its first check |
+| `demo.reconciliation.window` | longer than `initial-interval`, or every case goes to a person without asking the provider |
+| `demo.polling.polls-before-continue-as-new`, `unknown-reference-limit`, `bulk.passes-before-continue-as-new` | at least 1 |
+| `demo.polling.bulk.page-size`, `demo.settlement.page-size` | 1 to 1000; `demo.settlement.catch-up-days` 1 to 366 |
+| HTTP connect + read timeout (3 s + 10 s, in `CallTimeouts`) | below the activity timeout (15 s), so the client gives up first and the activity retries cleanly |
+
+The rules live in the settings' own records (`config/*Properties`), so they hold wherever the settings are bound;
+`ConfigRulesTest` checks each one against the real `application.yml`.
+
 ### Before production
 
 - Run Temporal as a proper cluster (or Temporal Cloud) instead of the dev server.
@@ -721,7 +743,7 @@ and the Hibernate schema validation are exercised on every build.
   late), in the provider's own time zone and cut-off; include fees and payouts, and give finance an export.
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty), and link each alert to its dashboard panel.
 - Turn off Grafana's anonymous viewing and sign in through your identity provider; set the admin password from a secret.
-- Set the `ProviderSlow` threshold and the histogram buckets from your provider's real latency; the client timeouts (3 s connect, 10 s read) must stay below the 15 s activity timeout.
+- Set the `ProviderSlow` threshold and the histogram buckets from your provider's real latency; the client timeouts (3 s connect, 10 s read, in `CallTimeouts`) must stay below the 15 s activity timeout, which is checked when the app starts.
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) with MFA, and per-person accounts so the audit trail names a person, not `ops`.
 - Run the app as a database user that may only `INSERT` and `SELECT` on `audit_events` (the table's owner could drop its triggers), ship events to long-term storage, and decide how long to keep them.
 - Let merchants create and rotate their own API keys from a dashboard (today ops do it through the admin API), and expire keys that haven't been used for months.

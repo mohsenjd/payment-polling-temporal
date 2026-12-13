@@ -24,7 +24,7 @@ public class RefundWorkflowImpl implements RefundWorkflow {
     private final PspActivities psp = Workflow.newActivityStub(PspActivities.class,
             ActivityOptions.newBuilder()
                     .setTaskQueue(TaskQueues.PSP_POLLING)
-                    .setStartToCloseTimeout(Duration.ofSeconds(15))
+                    .setStartToCloseTimeout(CallTimeouts.ACTIVITY)
                     .setScheduleToCloseTimeout(Duration.ofMinutes(1))
                     .setRetryOptions(RetryOptions.newBuilder()
                             .setInitialInterval(Duration.ofSeconds(1))
@@ -38,7 +38,7 @@ public class RefundWorkflowImpl implements RefundWorkflow {
     private final PspActivities submitter = Workflow.newActivityStub(PspActivities.class,
             ActivityOptions.newBuilder()
                     .setTaskQueue(TaskQueues.PSP_POLLING)
-                    .setStartToCloseTimeout(Duration.ofSeconds(15))
+                    .setStartToCloseTimeout(CallTimeouts.ACTIVITY)
                     .setRetryOptions(RetryOptions.newBuilder()
                             .setInitialInterval(Duration.ofSeconds(1))
                             .setBackoffCoefficient(2.0)

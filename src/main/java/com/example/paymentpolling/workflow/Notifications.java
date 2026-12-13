@@ -17,10 +17,10 @@ final class Notifications {
         return Workflow.newActivityStub(NotificationActivities.class,
                 ActivityOptions.newBuilder()
                         .setTaskQueue(TaskQueues.NOTIFICATIONS)
-                        .setStartToCloseTimeout(Duration.ofSeconds(15))
+                        .setStartToCloseTimeout(CallTimeouts.ACTIVITY)
                         .setScheduleToCloseTimeout(Duration.ofMillis(policy.retryWindowMs()))
                         .setRetryOptions(RetryOptions.newBuilder()
-                                .setInitialInterval(Duration.ofSeconds(2))
+                                .setInitialInterval(CallTimeouts.NOTIFICATION_FIRST_RETRY)
                                 .setBackoffCoefficient(2.0)
                                 .setMaximumInterval(Duration.ofMillis(policy.maxIntervalMs()))
                                 .build())

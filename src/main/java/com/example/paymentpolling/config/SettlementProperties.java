@@ -11,4 +11,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  */
 @ConfigurationProperties("demo.settlement")
 public record SettlementProperties(boolean dailyRun, Duration sweepInterval, int catchUpDays, int pageSize) {
+
+    private static final String P = "demo.settlement.";
+
+    public SettlementProperties {
+        ConfigRules.positive(P + "sweep-interval", sweepInterval);
+        ConfigRules.between(P + "catch-up-days", catchUpDays, 1, 366);
+        ConfigRules.between(P + "page-size", pageSize, 1, 1000);
+    }
 }

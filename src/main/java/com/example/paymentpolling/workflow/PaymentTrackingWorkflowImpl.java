@@ -32,7 +32,7 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
     private final PspActivities psp = Workflow.newActivityStub(PspActivities.class,
             ActivityOptions.newBuilder()
                     .setTaskQueue(TaskQueues.PSP_POLLING)
-                    .setStartToCloseTimeout(Duration.ofSeconds(15))
+                    .setStartToCloseTimeout(CallTimeouts.ACTIVITY)
                     .setScheduleToCloseTimeout(Duration.ofMinutes(1))
                     .setRetryOptions(RetryOptions.newBuilder()
                             .setInitialInterval(Duration.ofSeconds(1))
@@ -158,7 +158,7 @@ public class PaymentTrackingWorkflowImpl implements PaymentTrackingWorkflow {
         PspActivities submitter = Workflow.newActivityStub(PspActivities.class,
                 ActivityOptions.newBuilder()
                         .setTaskQueue(TaskQueues.PSP_POLLING)
-                        .setStartToCloseTimeout(Duration.ofSeconds(15))
+                        .setStartToCloseTimeout(CallTimeouts.ACTIVITY)
                         .setScheduleToCloseTimeout(Duration.ofMillis(Math.max(1, deadline - now())))
                         .setRetryOptions(RetryOptions.newBuilder()
                                 .setInitialInterval(Duration.ofSeconds(1))

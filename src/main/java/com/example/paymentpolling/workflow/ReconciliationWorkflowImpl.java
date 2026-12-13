@@ -27,7 +27,7 @@ public class ReconciliationWorkflowImpl implements ReconciliationWorkflow {
     private final PspActivities psp = Workflow.newActivityStub(PspActivities.class,
             ActivityOptions.newBuilder()
                     .setTaskQueue(TaskQueues.PSP_POLLING) // shares the provider rate limit
-                    .setStartToCloseTimeout(Duration.ofSeconds(15))
+                    .setStartToCloseTimeout(CallTimeouts.ACTIVITY)
                     .setScheduleToCloseTimeout(Duration.ofMinutes(1))
                     .setRetryOptions(RetryOptions.newBuilder()
                             .setInitialInterval(Duration.ofSeconds(1))
