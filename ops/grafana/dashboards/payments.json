@@ -1614,7 +1614,7 @@
       "type": "bargauge",
       "id": 21,
       "title": "Outcomes in the selected range",
-      "description": "CONFIRMED_UNPAID and NOT_AT_PROVIDER close themselves. NEEDS_ACTION waits for ops to ACCEPT a late success or RESOLVE with a note.",
+      "description": "CONFIRMED_UNPAID and NOT_AT_PROVIDER close themselves. NEEDS_ACTION waits for ops to ACCEPT a late success, REFUND it (REFUNDED once the refund settles) or RESOLVE with a note.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1747,6 +1747,208 @@
     },
     {
       "type": "row",
+      "id": 36,
+      "title": "Settlement report (the provider's daily list of what moved money)",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 73
+      }
+    },
+    {
+      "type": "stat",
+      "id": 37,
+      "title": "Open discrepancies",
+      "description": "Where the provider's settlement report and our records disagree, including chargebacks. List: GET /api/admin/settlements/discrepancies?status=OPEN; resolve each with a note.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 74
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "settlement_discrepancies_open",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "type": "bargauge",
+      "id": 38,
+      "title": "Discrepancies found in the selected range, by kind",
+      "description": "Counted once, when first found; re-runs don't count them again. CHARGEBACK always needs a person; PAID_NOT_SUCCEEDED means money moved that we recorded as failed.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 10,
+        "x": 6,
+        "y": 74
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (kind) (increase(settlement_discrepancies_found_total[$__range]))",
+          "legendFormat": "{{kind}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "id": 39,
+      "title": "Settlement reconciled up to",
+      "description": "How long ago the latest reconciled UTC day ended. Yesterday's report should be reconciled within a few hours after midnight: over 30 h means it wasn't (SettlementNotReconciled). Empty until the first day is reconciled.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 74
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "time() - settlement_reconciled_through_seconds",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 108000
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "type": "row",
       "id": 23,
       "title": "Temporal workers",
       "collapsed": false,
@@ -1755,7 +1957,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 73
+        "y": 82
       }
     },
     {
@@ -1771,7 +1973,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 74
+        "y": 83
       },
       "targets": [
         {
@@ -1828,7 +2030,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 74
+        "y": 83
       },
       "targets": [
         {
@@ -1886,7 +2088,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 74
+        "y": 83
       },
       "targets": [
         {

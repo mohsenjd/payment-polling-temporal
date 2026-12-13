@@ -97,4 +97,17 @@ public class PspClient {
                 .retrieve()
                 .body(PspChangesPage.class);
     }
+
+    /** One page of the settlement report for a UTC day. Pass the previous page's {@code nextCursor} to continue. */
+    public PspSettlementPage settlementReport(java.time.LocalDate date, String cursor, int limit) {
+        return http.get().uri(b -> {
+                    b.path("/settlements").queryParam("date", date.toString()).queryParam("limit", limit);
+                    if (cursor != null) {
+                        b.queryParam("cursor", cursor);
+                    }
+                    return b.build();
+                })
+                .retrieve()
+                .body(PspSettlementPage.class);
+    }
 }

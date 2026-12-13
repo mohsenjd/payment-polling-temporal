@@ -115,6 +115,32 @@ groups:
             notifies customer and merchant), refund it (POST .../{paymentId}/refund: full refund through our
             refund flow, the case closes when it settles), or resolve with a note (POST .../{paymentId}/resolve).
 
+      - alert: SettlementDiscrepancies
+        expr: settlement_discrepancies_open > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} settlement discrepancy(ies) need a person"
+          description: >-
+            The provider's daily settlement report disagrees with our records: money moved that we recorded as
+            failed, a payment or refund missing from the report, an amount mismatch, or a chargeback. List:
+            GET /api/admin/settlements/discrepancies?status=OPEN. Fix the cause, then resolve each with a note
+            (POST /api/admin/settlements/discrepancies/{id}/resolve), or re-run the day
+            (POST /api/admin/settlements/{date}/run) to clear what no longer applies.
+
+      - alert: SettlementNotReconciled
+        # The gauge is the end of the latest reconciled UTC day: yesterday's ends at midnight, so 30 h means
+        # yesterday still isn't reconciled 6 h into today. NaN (no alert) until the first day is reconciled.
+        expr: time() - settlement_reconciled_through_seconds > 30 * 3600
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Yesterday's settlement report isn't reconciled"
+          description: >-
+            The latest reconciled day ended {{ $value | humanizeDuration }} ago. The provider's report may be late, or
+            the settlement-<date> workflow keeps failing to fetch it (see the Temporal UI). Nothing is lost: the run
+            keeps retrying, and POST /api/admin/settlements/{date}/run starts it again.
+
       - alert: ProviderErrorRateHigh
         # Provider calls are those to .../payments... and .../refunds...; the regex must match the whole uri label
         # (it includes the base path). With a real provider, filtering on client_name="<provider host>" is simpler.

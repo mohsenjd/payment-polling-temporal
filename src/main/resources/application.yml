@@ -36,6 +36,7 @@ demo:
     fake-error-rate: 0.2       # share of status polls that get a 503
     fake-refund-settle-min: 3s # refunds settle after a random 3-12 s; a refund amount ending in .13 fails
     fake-refund-settle-max: 12s
+    fake-chargeback-after: 1m  # a payment ending in .96 is charged back this long after it settles (settlement report)
   merchant:
     webhook-secret: change-me  # signs webhooks for merchants without their own entry below
     webhook-secrets:           # per merchant, newest first; during a rotation every listed secret signs
@@ -54,6 +55,11 @@ demo:
     backoff-coefficient: 1.5
     max-interval: 2m
     window: 10m                # then hand it to a person; production: ~7d with hourly checks
+  settlement:                  # the provider's daily settlement report, checked against our records (see README)
+    daily-run: true            # reconcile each finished UTC day automatically (off: only on request)
+    sweep-interval: 10m        # how often to look for finished days that haven't been reconciled
+    catch-up-days: 3           # how many finished days back to look, e.g. after the app was down
+    page-size: 200
   starter:                     # PendingPaymentStarter: restarts workflows that failed to start
     interval: 30s
     grace: 30s

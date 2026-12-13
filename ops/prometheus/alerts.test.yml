@@ -268,6 +268,60 @@ tests:
                 notifies customer and merchant), refund it (POST .../{paymentId}/refund: full refund through our
                 refund flow, the case closes when it settles), or resolve with a note (POST .../{paymentId}/resolve).
 
+  - name: open settlement discrepancies warn after 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'settlement_discrepancies_open'
+        values: '0 0 2x12'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SettlementDiscrepancies
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: SettlementDiscrepancies
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: 2 settlement discrepancy(ies) need a person
+              description: >-
+                The provider's daily settlement report disagrees with our records: money moved that we recorded as
+                failed, a payment or refund missing from the report, an amount mismatch, or a chargeback. List:
+                GET /api/admin/settlements/discrepancies?status=OPEN. Fix the cause, then resolve each with a note
+                (POST /api/admin/settlements/discrepancies/{id}/resolve), or re-run the day
+                (POST /api/admin/settlements/{date}/run) to clear what no longer applies.
+
+  - name: a day not reconciled 30 hours after it ended warns
+    interval: 1m
+    input_series:
+      # Reconciled through the epoch (time 0) and never again; promtool's clock starts at 0.
+      - series: 'settlement_reconciled_through_seconds'
+        values: '0x2000'
+    alert_rule_test:
+      - eval_time: 29h
+        alertname: SettlementNotReconciled
+        exp_alerts: []
+      - eval_time: 31h
+        alertname: SettlementNotReconciled
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: Yesterday's settlement report isn't reconciled
+              description: >-
+                The latest reconciled day ended 1d 7h 0m 0s ago. The provider's report may be late, or
+                the settlement-<date> workflow keeps failing to fetch it (see the Temporal UI). Nothing is lost: the run
+                keeps retrying, and POST /api/admin/settlements/{date}/run starts it again.
+
+  - name: settlement reconciled every day stays quiet
+    interval: 1m
+    input_series:
+      # Each day reconciled an hour after it ended: never more than 25 h behind.
+      - series: 'settlement_reconciled_through_seconds'
+        values: '0x1500 86400x1439 172800x1439'
+    alert_rule_test:
+      - eval_time: 72h
+        alertname: SettlementNotReconciled
+        exp_alerts: []
+
   - name: provider error rate over 25% for 5 minutes
     interval: 1m
     input_series:

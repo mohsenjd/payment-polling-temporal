@@ -17,7 +17,10 @@ import org.springframework.context.annotation.Import;
 @SpringBootTest(properties = {
         "spring.temporal.test-server.enabled=true",
         "demo.starter.grace=0s",
-        "demo.starter.interval=1h" // run it manually in the test
+        "demo.starter.interval=1h", // run it manually in the test
+        // No web server here, so the default URL would be localhost:8080: a dev app running there would get real
+        // payments from this test (the settlement report found six). Nothing listens on port 1.
+        "demo.psp.base-url=http://localhost:1/fake-psp"
 })
 class PendingPaymentStarterTest {
 

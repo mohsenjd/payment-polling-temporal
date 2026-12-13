@@ -3,6 +3,8 @@ package com.example.paymentpolling.psp;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.List;
 import com.example.paymentpolling.psp.FakePspStore.FakePayment;
@@ -35,6 +37,9 @@ import org.springframework.web.bind.annotation.*;
  *       {@code demo.psp.fake-refund-settle-min/max}. {@code GET /refunds/{ref}} reads it.</li>
  *   <li>{@code POST /payments/{ref}/cancel} cancels a payment that hasn't settled; once it has, 409 with its final
  *       status (the cancel came too late).</li>
+ *   <li>{@code GET /settlements?date=YYYY-MM-DD} is the daily settlement report (UTC days, cursor paging): settled
+ *       payments and refunds, plus chargebacks. Amount ending in <b>.96</b> succeeds, then is charged back
+ *       {@code demo.psp.fake-chargeback-after} later; ending in <b>.95</b> succeeds but settles 0.50 short.</li>
  *   <li>Amount over <b>10,000</b> is rejected at creation with 422 (shows a non-retryable rejection).</li>
  *   <li>Otherwise 85 % SUCCEEDED, 15 % DECLINED (configurable).</li>
  *   <li>{@code GET /payments/changes?since=…} lists status changes in bulk, with cursor paging.</li>
@@ -62,6 +67,7 @@ public class FakePspController {
     private final Duration lateSettle;
     private final Duration minRefundSettle;
     private final Duration maxRefundSettle;
+    private final Duration chargebackAfter;
 
     FakePspController(FakePspStore store,
                       @Value("${demo.psp.fake-error-rate:0.2}") double errorRate,
@@ -70,7 +76,9 @@ public class FakePspController {
                       @Value("${demo.psp.fake-settle-max:45s}") Duration maxSettle,
                       @Value("${demo.psp.fake-late-settle:4m}") Duration lateSettle,
                       @Value("${demo.psp.fake-refund-settle-min:3s}") Duration minRefundSettle,
-                      @Value("${demo.psp.fake-refund-settle-max:12s}") Duration maxRefundSettle) {
+                      @Value("${demo.psp.fake-refund-settle-max:12s}") Duration maxRefundSettle,
+                      @Value("${demo.psp.fake-chargeback-after:1m}") Duration chargebackAfter) {
+        this.chargebackAfter = chargebackAfter;
         this.minRefundSettle = minRefundSettle;
         this.maxRefundSettle = maxRefundSettle;
         this.store = store;
@@ -100,6 +108,7 @@ public class FakePspController {
         PspStatus outcome = cents == 13 ? PspStatus.DECLINED
                 : cents == 99 ? null // never settles
                 : cents == 98 ? PspStatus.SUCCEEDED // but late, see below
+                : cents == 96 || cents == 95 ? PspStatus.SUCCEEDED // then a chargeback / settles short (settlement report)
                 : rnd.nextDouble() < successRate ? PspStatus.SUCCEEDED : PspStatus.DECLINED;
         Instant settlesAt = cents == 98 ? Instant.now().plus(lateSettle)
                 : Instant.now().plusMillis(rnd.nextLong(minSettle.toMillis(), maxSettle.toMillis() + 1));
@@ -246,6 +255,38 @@ public class FakePspController {
         List<PspChange> page = more ? matching.subList(0, limit) : matching;
         String next = more ? encodeCursor(page.get(page.size() - 1)) : null;
         return ResponseEntity.ok(new PspChangesPage(page, next));
+    }
+
+    /**
+     * The settlement report for one UTC day, so far: settled payments and refunds and chargebacks, ordered by
+     * (settledAt, type, reference), {@code limit} per page. The cursor is the last line's position, so paging is
+     * stable. Fails with 503 some of the time, like the other endpoints.
+     */
+    @GetMapping("/settlements")
+    public ResponseEntity<PspSettlementPage> settlements(@RequestParam LocalDate date,
+                                                         @RequestParam(required = false) String cursor,
+                                                         @RequestParam(defaultValue = "100") int limit) {
+        count("settlements");
+        if (ThreadLocalRandom.current().nextDouble() < errorRate) {
+            log.info("[fake-psp] simulating 503 on the settlement report");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        }
+        Instant from = date.atStartOfDay(ZoneOffset.UTC).toInstant();
+        List<PspSettlementLine> all = store.settledBetween(from, from.plus(Duration.ofDays(1)), Instant.now(), chargebackAfter);
+        int start = 0;
+        if (cursor != null) {
+            while (start < all.size() && !settlementCursor(all.get(start)).equals(cursor)) {
+                start++;
+            }
+            start = Math.min(start + 1, all.size());
+        }
+        List<PspSettlementLine> page = all.subList(start, Math.min(start + limit, all.size()));
+        String next = start + limit < all.size() ? settlementCursor(page.get(page.size() - 1)) : null;
+        return ResponseEntity.ok(new PspSettlementPage(date.toString(), page, next));
+    }
+
+    private static String settlementCursor(PspSettlementLine l) {
+        return l.settledAt().toEpochMilli() + "_" + l.type() + "_" + l.reference();
     }
 
     @GetMapping("/stats")

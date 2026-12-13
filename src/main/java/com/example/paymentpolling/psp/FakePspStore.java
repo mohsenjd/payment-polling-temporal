@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -137,6 +138,39 @@ class FakePspStore {
         return jdbc.sql("select " + COLUMNS + " from fake_psp_payments "
                         + "where not lost and (created_at >= :t or (final_status is not null and settles_at >= :t))")
                 .param("t", t).query(FakePspStore::map).list();
+    }
+
+    /**
+     * The settlement report's lines for [from, to), up to {@code now}: settled payments (one ending in .95 settles
+     * 0.50 short), settled refunds, and a chargeback {@code chargebackAfter} after each settled payment ending in .96.
+     * Payments the provider "lost" (.97) aren't in it: it doesn't know them.
+     */
+    List<PspSettlementLine> settledBetween(Instant from, Instant to, Instant now, Duration chargebackAfter) {
+        return jdbc.sql("""
+                        select * from (
+                            select 'PAYMENT' as type, reference, reference as payment_reference, idempotency_key as client_reference,
+                                   case when (amount * 100)::bigint % 100 = 95 then amount - 0.50 else amount end as amount,
+                                   currency, settles_at as settled_at
+                              from fake_psp_payments where final_status = 'SUCCEEDED' and not lost
+                            union all
+                            select 'REFUND', reference, payment_reference, idempotency_key, amount, currency, settles_at
+                              from fake_psp_refunds where final_status = 'SUCCEEDED'
+                            union all
+                            select 'CHARGEBACK', 'cb_' || substr(reference, 5), reference, idempotency_key, amount, currency,
+                                   settles_at + make_interval(secs => :cbSeconds)
+                              from fake_psp_payments
+                             where final_status = 'SUCCEEDED' and not lost and (amount * 100)::bigint % 100 = 96
+                        ) lines
+                        where settled_at >= :from and settled_at < :to and settled_at <= :now
+                        order by settled_at, type, reference""")
+                .param("cbSeconds", chargebackAfter.toMillis() / 1000.0)
+                .param("from", Timestamp.from(from))
+                .param("to", Timestamp.from(to))
+                .param("now", Timestamp.from(now))
+                .query((rs, row) -> new PspSettlementLine(rs.getString("type"), rs.getString("reference"),
+                        rs.getString("payment_reference"), rs.getString("client_reference"), rs.getBigDecimal("amount"),
+                        rs.getString("currency").trim(), rs.getTimestamp("settled_at").toInstant()))
+                .list();
     }
 
     private static FakePayment map(ResultSet rs, int row) throws SQLException {

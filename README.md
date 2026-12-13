@@ -130,6 +130,8 @@ Create payments. The fake provider decides the outcome from the cents:
 | `.99` | never settles → payment `EXPIRED` after 3 min (or cancel it: `CANCELED`) |
 | `.98` | settles as SUCCEEDED after 4 min, i.e. *after* we expired it → see [Reconciliation](#reconciliation) |
 | `.97` | accepted, then "lost": the provider answers 404 for it → payment `EXPIRED` after 3 checks (seconds, not 3 min), and reconciliation flags it |
+| `.96` | SUCCEEDED, then charged back `demo.psp.fake-chargeback-after` (1 min) later → see [Settlement report](#settlement-report) |
+| `.95` | SUCCEEDED, but the settlement report says 0.50 less → an amount mismatch on the [settlement report](#settlement-report) |
 | over `10000` | rejected at creation (422) → payment `FAILED`, no polling |
 | anything else | 85% SUCCEEDED, 15% DECLINED, after 5–45 s |
 
@@ -261,6 +263,7 @@ scrapes them every 5 s:
 | `notifications_attempts_total{channel,outcome}` | Email and webhook delivery attempts, including failed ones that will be retried |
 | `dead_letters_open{channel}`, `dead_letters_recorded_total`, `dead_letters_replays_total{outcome}` | Notifications that gave up, and what happened to them |
 | `psp_sync_pages_total`, `psp_sync_changes_total`, `psp_sync_signalled_total` | Bulk-mode feed activity |
+| `settlement_discrepancies_found_total{kind}`, `settlement_discrepancies_open`, `settlement_reconciled_through_seconds` | Settlement report: disagreements found (once each), those waiting for a person, and the end of the latest reconciled day (NaN until the first) |
 | `http_client_requests_seconds{uri,status,outcome}` | Every provider and merchant call, timed by Spring, as a histogram (buckets from 25 ms to 15 s, set in `application.yml`) for p50/p95/p99 per endpoint |
 | `temporal_*` | Temporal SDK: workflow/activity latency, failures, task slots, schedule-to-start (worker saturation) |
 
@@ -283,6 +286,8 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `OpsLoginFailures` | more than 3 wrong ops or metrics passwords a minute for 10 min |
 | `ApiAuthFailuresHigh` | more than 30 payment API requests a minute fail authentication (no key, unknown or revoked key) for 10 min |
 | `RefundTakingLong` | the oldest pending refund is older than 30 min (refunds have no deadline; set this to your provider's) |
+| `SettlementDiscrepancies` | a settlement discrepancy has been open for 5 min |
+| `SettlementNotReconciled` | yesterday's settlement report still isn't reconciled 6 h into today (the latest reconciled day ended over 30 h ago) |
 
 ### Dashboard
 
@@ -300,6 +305,8 @@ what to look for. Top to bottom:
 - **Provider**: calls per second by endpoint and status, call time (p95 per endpoint, p50 and p99 overall, with the 5 s alert line), and the bulk changes feed.
 - **Notifications**: email and webhook attempts (failures here are retries, not lost messages) and dead letters.
 - **Reconciliation**: outcomes, and expired payments waiting for a person.
+- **Settlement report**: open discrepancies, those found in the selected range by kind, and how long ago the latest
+  reconciled day ended (red past 30 h).
 - **Temporal workers**: how long activities wait for a worker (saturation, or the provider rate limit), busy task
   slots, and failures per activity type.
 
@@ -317,6 +324,7 @@ Every action someone takes on purpose is recorded in `audit_events` (migration V
 | `PAYMENT_CANCEL_REQUESTED`, `REFUND_REQUESTED` | merchant or ops (support) |
 | `LATE_SUCCESS_ACCEPTED`, `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED` | ops |
 | `DEAD_LETTER_REPLAY_STARTED`, `DEAD_LETTER_RESOLVED` | ops |
+| `SETTLEMENT_DISCREPANCY_RESOLVED` | ops |
 | `API_KEY_CREATED`, `API_KEY_REVOKED` | ops |
 
 Each event has who (`actorType` `OPS`/`MERCHANT`, `actor`), when, which merchant, payment, refund, dead letter or key,
@@ -491,8 +499,61 @@ including ones that expired before this feature existed. That needs no change to
 tracking workflow. Try it with an amount ending in `.98`: it expires after 3 min, settles at 4 min,
 and the reconciliation flags it a few seconds later.
 
-The fake provider keeps its payments in memory, so after an app restart it no longer knows earlier
-payments: their reconciliations end as `NEEDS_ACTION` with provider status `UNKNOWN`.
+## Settlement report
+
+Status checks ask about one payment at a time, and only for a while: tracking until the polling timeout,
+reconciliation until its window closes. Some things never show up that way: a payment settled days later, a
+refund the provider reversed, a chargeback weeks after the sale, an amount that settled differently. Providers
+publish a daily **settlement report** of everything that moved money, and that is what finance reconciles against.
+
+Each finished UTC day gets a `settlement-<date>` workflow. It fetches the provider's report for the day (and the
+day before, see below) page by page, on the provider's rate-limited queue, stores the lines in `settlement_lines`,
+and checks them against our records in both directions:
+
+| Report line / our record | Discrepancy |
+|---|---|
+| a settled payment we don't have | `UNKNOWN_PAYMENT` |
+| a settled payment we have as `FAILED`, `CANCELED`, or `EXPIRED` and confirmed unpaid | `PAID_NOT_SUCCEEDED` |
+| a payment we have `SUCCEEDED` (finalized that day) that isn't on the report | `PAYMENT_MISSING_FROM_REPORT` |
+| a settled refund we don't have / have as `FAILED` | `UNKNOWN_REFUND` / `REFUND_NOT_SUCCEEDED` |
+| a refund we have `SUCCEEDED` that isn't on the report | `REFUND_MISSING_FROM_REPORT` |
+| both agree it settled, for a different amount or currency | `AMOUNT_MISMATCH` |
+| a chargeback: the cardholder's bank took the money back | `CHARGEBACK` (always: someone has to tell the merchant, maybe dispute it) |
+
+Not a discrepancy: a line whose payment or refund we're still tracking (`PENDING`), and an `EXPIRED` payment whose
+[reconciliation](#reconciliation) is still finding out or has already been decided; those count as pending or
+matched. A payment the provider settled just before midnight and we saw just after is on the previous day's report,
+which is why the run loads that one too. Late successes accepted by ops are left out of the reverse check: the
+provider settled them on an earlier day.
+
+```bash
+curl -s -u ops:ops-change-me localhost:8080/api/admin/settlements                      # latest days, with counts
+curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/settlements/$(date -u +%F)/run   # today so far, 202
+curl -s -u ops:ops-change-me localhost:8080/api/admin/settlements/$(date -u +%F)       # run, totals, discrepancies by kind
+curl -s -u ops:ops-change-me 'localhost:8080/api/admin/settlements/discrepancies?status=OPEN'
+curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/settlements/discrepancies/<id>/resolve \
+  -H 'Content-Type: application/json' -d '{"note":"disputed the chargeback, case 77"}'
+```
+
+- **Daily, by itself.** `SettlementSweeper` runs every `demo.settlement.sweep-interval` (10 min) on every instance
+  and starts the run of each finished day (yesterday, and up to `catch-up-days` back, e.g. after downtime) that
+  isn't reconciled yet; the workflow id lets one run per day at a time. `daily-run: false` leaves it to ops.
+- **Re-runnable.** `POST …/{date}/run` runs a day again (today reconciles the report so far; a future day is `400`,
+  one already running `409`). Lines are upserted and a discrepancy is kept once per (day, kind, line), so nothing
+  doubles. One the re-run no longer finds (someone fixed the record) is `CLEARED`; one ops resolved stays resolved.
+  A day counts as reconciled only once a run that started after the day ended has completed: a run of today
+  checks the report so far, so tomorrow's sweep still runs the whole day.
+- **Ops decide.** Each discrepancy shows what we recorded and what the provider says. Resolving needs a note and
+  is recorded in the [audit trail](#audit-trail) (`SETTLEMENT_DISCREPANCY_RESOLVED`); merchants don't see these.
+  Nothing is changed automatically: a discrepancy means one side is wrong, and only a person can tell which.
+- **Never gives up.** Fetching retries until the provider answers (backing off to 5 min): the report may be late
+  or the provider down. `SettlementNotReconciled` alerts when yesterday still isn't done 6 h into today, and
+  `SettlementDiscrepancies` when one is waiting for a person.
+- **The fake provider** serves `GET /fake-psp/settlements?date=` from its own tables. Try `.96` (charged back
+  1 min after it settles) and `.95` (settles 0.50 short), then run today.
+
+Matching is one transaction per day, with each line joined to its payment or refund in one query. That is fine
+for thousands of lines a day; for millions, match page by page as the lines arrive.
 
 ## Tests
 
@@ -560,6 +621,12 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   for another refund or accept; a merchant key can't do it, and `.99` can't be refunded from its case.
 - `NotificationReplayWorkflowTest`: a replay that succeeds closes the dead letter; one that gives up
   again keeps it open with the new error; a refund's dead letter re-sends the refund's event.
+- `SettlementWorkflowTest` (time-skipping): fetches the day before and the day page by page, then matches and
+  finishes under one run id; a provider outage is waited out; every run (re-runs too) has its own id.
+- `SettlementIntegrationTest`: today's report over HTTP: a matched payment and refund, a short settlement (`.95`),
+  a chargeback (`.96`), a success we recorded as failed, a failure we recorded as paid, a payment only the provider
+  knows; exact counts and totals; resolve needs a note, is audited, and can't be done twice; a re-run clears the
+  fixed record and keeps the resolved chargeback; ops only; no future days.
 - `RefundWorkflowTest`: send, record the reference, poll until settled, notify; a provider failure or refusal is
   `FAILED` with its reason; outages are retried; no deadline (it outlasts the payment timeout); a webhook that
   gives up is dead-lettered with its refund.
@@ -612,8 +679,9 @@ and the Hibernate schema validation are exercised on every build.
 
 - Run Temporal as a proper cluster (or Temporal Cloud) instead of the dev server.
 - Use realistic polling values, e.g. initial 10s, max 10m, timeout 24h–72h depending on the payment method.
-- Size the reconciliation window to how late your provider can settle (often days), and also reconcile against
-  the provider's daily settlement report, which catches what status checks can't (e.g. later chargebacks).
+- Size the reconciliation window to how late your provider can settle (often days).
+- Point the settlement run at your provider's real report (often a file in a bucket or over SFTP, sometimes days
+  late), in the provider's own time zone and cut-off; include fees and payouts, and give finance an export.
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty), and link each alert to its dashboard panel.
 - Turn off Grafana's anonymous viewing and sign in through your identity provider; set the admin password from a secret.
 - Set the `ProviderSlow` threshold and the histogram buckets from your provider's real latency; the client timeouts (3 s connect, 10 s read) must stay below the 15 s activity timeout.
