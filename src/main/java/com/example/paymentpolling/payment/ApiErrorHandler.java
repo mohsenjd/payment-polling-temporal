@@ -70,7 +70,7 @@ class ApiErrorHandler {
 
     @ExceptionHandler(ResponseStatusException.class)
     ResponseEntity<ProblemDetail> status(ResponseStatusException e) {
-        return ResponseEntity.status(e.getStatusCode()).body(e.getBody());
+        return ResponseEntity.status(e.getStatusCode()).headers(e.getHeaders()).body(e.getBody()); // e.g. Retry-After
     }
 
     private static ProblemDetail validationFailed(Map<String, String> errors) {

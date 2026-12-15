@@ -166,7 +166,7 @@ Things to try:
 
 ## Access
 
-**Merchants** call the payment API (`/api/payments/**`) with `Authorization: Bearer <api key>`. The merchant is the
+**Merchants** call the payment API (`/api/payments/**`), and read their [audit trail](#audit-trail) (`/api/audit`) and [statements](#merchant-statements) (`/api/statements/{date}`), with `Authorization: Bearer <api key>`. The merchant is the
 key's owner: `merchantId` in the request body is optional, and must match the key if sent (`403` otherwise). A
 merchant sees only its own payments; anyone else's is a `404`, so it can't even tell which ids exist. Keys live in the
 `merchant_api_keys` table as SHA-256 hashes only (migration V10); a merchant may have several. Demo merchants, with
@@ -585,6 +585,33 @@ The payment stays `SUCCEEDED` (it was paid, then reversed) and shows it in `GET 
 `"chargeback": {"id", "reference", "amount", "currency", "chargedBackAt"}`. Ops still get the `CHARGEBACK`
 discrepancy, to dispute it or note why not. Try it in the demo page's "Bank takes the money back" scenario.
 
+## Merchant statements
+
+Merchants reconcile their own books, so each can download what settled for it on a day, straight from the
+provider's settlement report:
+
+```bash
+curl -s -H 'Authorization: Bearer demo-key-m_123' localhost:8080/api/statements/2026-12-15               # JSON
+curl -s -H 'Authorization: Bearer demo-key-m_123' -H 'Accept: text/csv' localhost:8080/api/statements/2026-12-15
+curl -s -u ops:ops-change-me localhost:8080/api/admin/statements/m_123/2026-12-15                          # ops: any merchant's
+```
+
+- **Lines**: each payment, refund and chargeback the provider settled for the merchant that UTC day, with our payment
+  and refund ids, the provider's reference, and the `Idempotency-Key` the merchant sent with the payment (usually its
+  order id). Amounts are what the provider settled, which is what reached the bank account; where that differs from
+  our record, ops have a discrepancy.
+- **Totals per currency**: payments, refunds and chargebacks (count and sum) and `net` = payments − refunds −
+  chargebacks.
+- **CSV** with `Accept: text/csv`, as a download: one row per line, refunds and chargebacks negative so a column sum
+  is the net. A value that starts with `=`, `+`, `-` or `@` gets a leading `'`, so a spreadsheet shows the merchant's
+  own text instead of running it as a formula.
+- **Only finished days.** A day has a statement once it has been reconciled in full (a run that started after the
+  day ended), so it doesn't change after the merchant has it. Before that: `409` with `Retry-After`, until midnight
+  UTC plus the sweep interval for today, or the sweep interval for a past day not reconciled yet.
+- **Only your own**: the merchant comes from the API key. Ops use `/api/admin/statements/{merchantId}/{date}`
+  (`404` for an unknown merchant); a merchant key there is `401`, ops on `/api/statements` `403`.
+- In the demo page: "Shop: download yesterday's statement".
+
 ## Tests
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request:
@@ -667,6 +694,10 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
 - `ConfigRulesTest`: the shipped `application.yml` binds; each setting that can't work (one bad value at a time)
   stops startup with a message naming the setting, its value and the rule; the HTTP timeouts stay below the
   activity timeout.
+- `StatementIntegrationTest`: two merchants' payments, a refund, a chargeback and a short settlement, reconciled as
+  a finished day: each merchant gets only its own lines, totals and net as settled; CSV rows with signed amounts
+  summing to the net and a formula-like key defused; ops read any merchant's; today and unreconciled days are `409`
+  with `Retry-After`; who may call what. `StatementCsvTest`: CSV quoting.
 - `RefundWorkflowTest`: send, record the reference, poll until settled, notify; a provider failure or refusal is
   `FAILED` with its reason; outages are retried; no deadline (it outlasts the payment timeout); a webhook that
   gives up is dead-lettered with its refund.

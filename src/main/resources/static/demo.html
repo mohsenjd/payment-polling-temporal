@@ -160,9 +160,10 @@ a{color:var(--teal)}
       <div class="actions">
         <button id="retry" disabled>Shop retries the same request</button>
         <button id="checknow" disabled>Support: check now</button>
+        <button id="statement">Shop: download yesterday's statement</button>
         <a id="wflink" class="small" href="#" target="_blank" rel="noopener" hidden>Open the workflow in Temporal UI ↗</a>
         <a class="small" href="http://localhost:8025" target="_blank" rel="noopener" id="mailpitlink">Mailpit ↗</a>
-        <div class="hint">Retry: sends the identical request with the same Idempotency-Key, as a shop would after a timeout. Check now: asks the workflow to poll the provider immediately instead of waiting for its next timer.</div>
+        <div class="hint">Retry: sends the identical request with the same Idempotency-Key, as a shop would after a timeout. Check now: asks the workflow to poll the provider immediately instead of waiting for its next timer. Statement: what settled for this shop yesterday (UTC), as CSV, once that day has been reconciled against the provider's report.</div>
       </div>
     </section>
 
@@ -521,6 +522,21 @@ $('retry').onclick = async () => {
   log('api','API', replay && p.id === st.id ? `${res.status}: same payment returned, no second charge` : `${res.status}: unexpected`,
     'Same key and same request: the API returns the original payment (header Idempotent-Replayed: true) instead of creating a new one.', `Idempotent-Replayed: ${replay} · id ${p.id.slice(0,8)}…`);
   light(['api','db'], []);
+};
+$('statement').onclick = async () => {
+  const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10); // yesterday, UTC
+  const res = await fetch(`/api/statements/${day}`, {headers: {Authorization: 'Bearer ' + SHOP_KEY, Accept: 'text/csv'}});
+  if (res.ok) {
+    const csv = await res.text();
+    const a = Object.assign(document.createElement('a'), {href: URL.createObjectURL(new Blob([csv], {type: 'text/csv'})),
+      download: `statement-${day}.csv`});
+    a.click(); URL.revokeObjectURL(a.href);
+    const rows = csv.trim().split(/\r?\n/).length - 1;
+    log('api','Shop', `Downloaded the statement for ${day}: ${rows} line${rows===1?'':'s'}`, 'What the provider settled for this shop that day, from its settlement report: payments, refunds and chargebacks, with signed amounts that add up to the net. Only the shop\'s own, by its API key. JSON without the Accept header, with totals per currency.', `GET /api/statements/${day}  Accept: text/csv → 200`);
+  } else {
+    const b = await res.json().catch(() => ({}));
+    log('api','Shop', `No statement for ${day} yet (${res.status})`, (b.detail || '') + (res.headers.get('Retry-After') ? ` Retry-After: ${res.headers.get('Retry-After')} s.` : ''), `GET /api/statements/${day} → ${res.status}`);
+  }
 };
 $('checknow').onclick = async () => {
   const res = await fetch(`/api/payments/${st.id}/check-now`, {method:'POST', headers: auth()}); // support, as ops

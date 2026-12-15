@@ -28,7 +28,8 @@ import org.springframework.security.web.authentication.www.BasicAuthenticationFi
 /**
  * Two kinds of caller:
  * <ul>
- *   <li>Merchants, on the payment API ({@code /api/payments/**}): {@code Authorization: Bearer <api key>}, see
+ *   <li>Merchants, on the payment API ({@code /api/payments/**}, {@code /api/audit}, {@code /api/statements/*}):
+ *       {@code Authorization: Bearer <api key>}, see
  *       {@link MerchantApiKeyFilter}. Ops may also read payments and ask for a check (support), with HTTP Basic.</li>
  *   <li>Ops, on {@code /api/admin/**} and actuator (except health and info, for load balancers and probes): HTTP Basic.</li>
  * </ul>
@@ -54,9 +55,10 @@ public class SecurityConfig {
     SecurityFilterChain merchantApi(HttpSecurity http, MerchantDirectory merchants, MerchantRateLimiter rateLimiter,
                                     AuthFailureLimiter authFailures, OpsLoginLimiter opsLogins, ClientAddresses addresses)
             throws Exception {
-        http.securityMatcher("/api/payments", "/api/payments/**", "/api/audit")
+        http.securityMatcher("/api/payments", "/api/payments/**", "/api/audit", "/api/statements/*")
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/api/audit").hasRole(MerchantApiKeyFilter.ROLE) // ops: /api/admin/audit
+                        .requestMatchers(HttpMethod.GET, "/api/statements/*").hasRole(MerchantApiKeyFilter.ROLE) // ops: /api/admin/statements
                         .requestMatchers(HttpMethod.POST, "/api/payments").hasRole(MerchantApiKeyFilter.ROLE)
                         .requestMatchers(HttpMethod.GET, "/api/payments", "/api/payments/*").hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
                         .requestMatchers(HttpMethod.GET, "/api/payments/*/refunds", "/api/payments/*/refunds/*")

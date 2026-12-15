@@ -66,6 +66,12 @@ public class SettlementStore {
      */
     private static final String RECONCILED = "status = 'COMPLETED' and started_at >= (settlement_date + 1)::timestamp at time zone 'UTC'";
 
+    /** When the day was reconciled in full (its run's completion), if it was. */
+    public Optional<java.time.Instant> reconciledAt(LocalDate date) {
+        return jdbc.sql("select completed_at from settlement_runs where settlement_date = ? and " + RECONCILED)
+                .param(date).query((rs, row) -> rs.getTimestamp("completed_at").toInstant()).optional();
+    }
+
     public boolean reconciled(LocalDate date) {
         return jdbc.sql("select count(*) from settlement_runs where settlement_date = ? and " + RECONCILED)
                 .param(date).query(Long.class).single() > 0;
