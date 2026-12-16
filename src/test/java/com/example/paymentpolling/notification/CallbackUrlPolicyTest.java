@@ -75,11 +75,24 @@ class CallbackUrlPolicyTest {
     @Test
     void senderRefusesUnsafeUrlBeforeSending() {
         var sender = new MerchantWebhookSender(RestClient.builder(), new ObjectMapper().findAndRegisterModules(), policy,
-                new WebhookSecrets(new WebhookSecrets.Properties("secret", null)));
+                new WebhookSecrets(new WebhookSecrets.Properties("secret", null)), null, "http://localhost/unused");
         var event = new MerchantNotification("e1", "payment.succeeded", UUID.randomUUID(), "m", BigDecimal.ONE, "EUR",
                 "SUCCEEDED", null, Instant.now());
 
         assertThatThrownBy(() -> sender.send("http://169.254.169.254/latest/meta-data/", event))
                 .isInstanceOf(CallbackUrlPolicy.UnsafeCallbackUrlException.class);
+    }
+
+    /** A payment without its own URL goes to its merchant's URL as it is now, checked like any other. */
+    @Test
+    void aPaymentWithoutItsOwnUrlUsesTheMerchantsCurrentUrl() {
+        var store = org.mockito.Mockito.mock(MerchantWebhookStore.class);
+        org.mockito.Mockito.when(store.url("m_moved")).thenReturn(java.util.Optional.of("http://10.1.2.3/hook"));
+        var sender = new MerchantWebhookSender(RestClient.builder(), new ObjectMapper().findAndRegisterModules(), policy,
+                new WebhookSecrets(new WebhookSecrets.Properties("secret", null)), store, "http://localhost/unused");
+        var event = new MerchantNotification("e2", "refund.succeeded", UUID.randomUUID(), "m_moved", BigDecimal.ONE, "EUR",
+                "SUCCEEDED", null, Instant.now());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> sender.send(null, event))
+                .isInstanceOf(CallbackUrlPolicy.UnsafeCallbackUrlException.class); // it was the merchant's URL it checked
     }
 }

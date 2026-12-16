@@ -38,7 +38,8 @@ demo:
     fake-refund-settle-max: 12s
     fake-chargeback-after: 1m  # a payment ending in .96 is charged back this long after it settles (settlement report)
   merchant:
-    webhook-secret: change-me  # signs webhooks for merchants without their own entry below
+    webhook-secret: change-me  # signs webhooks for merchants with no secret of their own (database or below)
+    secret-encryption-key: ZGVtby1vbmx5LWtleS1uZXZlci1pbi1wcm9kLTAxMjM=  # 32 bytes, base64: encrypts the secrets merchants create (POST /api/webhook/secrets). Production: from a secret
     webhook-secrets:           # per merchant, newest first; during a rotation every listed secret signs
       m_northwind: [northwind-2026-12, northwind-2026-06]   # the demo page's shop, shown mid-rotation
     require-https-callbacks: false   # true in production; the demo's fake merchant is plain http on localhost

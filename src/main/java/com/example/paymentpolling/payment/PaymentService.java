@@ -105,9 +105,11 @@ public class PaymentService {
      * @throws IdempotencyKeyReusedException if the key was used for a different request
      */
     public CreateResult create(CreatePaymentRequest req, String idempotencyKey) {
-        String callback = Optional.ofNullable(req.merchantCallbackUrl()).filter(s -> !s.isBlank()).orElse(defaultCallbackUrl);
+        // Without one, null: sent to the merchant's URL as it is at send time (GET/PUT /api/webhook). The hash still
+        // uses the app default there, as before, so keys used before this change replay the same way.
+        String callback = Optional.ofNullable(req.merchantCallbackUrl()).filter(s -> !s.isBlank()).orElse(null);
         String currency = req.currency().trim().toUpperCase(Locale.ROOT);
-        String hash = idempotencyKey == null ? null : requestHash(req, currency, callback);
+        String hash = idempotencyKey == null ? null : requestHash(req, currency, callback == null ? defaultCallbackUrl : callback);
 
         if (idempotencyKey != null) {
             Optional<Payment> earlier = payments.findByMerchantIdAndIdempotencyKey(req.merchantId(), idempotencyKey);

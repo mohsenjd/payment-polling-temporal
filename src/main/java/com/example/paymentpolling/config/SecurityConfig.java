@@ -55,10 +55,11 @@ public class SecurityConfig {
     SecurityFilterChain merchantApi(HttpSecurity http, MerchantDirectory merchants, MerchantRateLimiter rateLimiter,
                                     AuthFailureLimiter authFailures, OpsLoginLimiter opsLogins, ClientAddresses addresses)
             throws Exception {
-        http.securityMatcher("/api/payments", "/api/payments/**", "/api/audit", "/api/statements/*")
+        http.securityMatcher("/api/payments", "/api/payments/**", "/api/audit", "/api/statements/*", "/api/webhook", "/api/webhook/**")
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/api/audit").hasRole(MerchantApiKeyFilter.ROLE) // ops: /api/admin/audit
                         .requestMatchers(HttpMethod.GET, "/api/statements/*").hasRole(MerchantApiKeyFilter.ROLE) // ops: /api/admin/statements
+                        .requestMatchers("/api/webhook", "/api/webhook/**").hasRole(MerchantApiKeyFilter.ROLE)
                         .requestMatchers(HttpMethod.POST, "/api/payments").hasRole(MerchantApiKeyFilter.ROLE)
                         .requestMatchers(HttpMethod.GET, "/api/payments", "/api/payments/*").hasAnyRole(MerchantApiKeyFilter.ROLE, OPS)
                         .requestMatchers(HttpMethod.GET, "/api/payments/*/refunds", "/api/payments/*/refunds/*")

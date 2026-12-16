@@ -161,9 +161,10 @@ a{color:var(--teal)}
         <button id="retry" disabled>Shop retries the same request</button>
         <button id="checknow" disabled>Support: check now</button>
         <button id="statement">Shop: download yesterday's statement</button>
+        <button id="hooktest">Shop: send a test webhook</button>
         <a id="wflink" class="small" href="#" target="_blank" rel="noopener" hidden>Open the workflow in Temporal UI ↗</a>
         <a class="small" href="http://localhost:8025" target="_blank" rel="noopener" id="mailpitlink">Mailpit ↗</a>
-        <div class="hint">Retry: sends the identical request with the same Idempotency-Key, as a shop would after a timeout. Check now: asks the workflow to poll the provider immediately instead of waiting for its next timer. Statement: what settled for this shop yesterday (UTC), as CSV, once that day has been reconciled against the provider's report.</div>
+        <div class="hint">Retry: sends the identical request with the same Idempotency-Key, as a shop would after a timeout. Check now: asks the workflow to poll the provider immediately instead of waiting for its next timer. Test webhook: asks us to send a signed webhook.test to the shop's endpoint now, as a merchant does after changing its URL or secret. Statement: what settled for this shop yesterday (UTC), as CSV, once that day has been reconciled against the provider's report.</div>
       </div>
     </section>
 
@@ -522,6 +523,15 @@ $('retry').onclick = async () => {
   log('api','API', replay && p.id === st.id ? `${res.status}: same payment returned, no second charge` : `${res.status}: unexpected`,
     'Same key and same request: the API returns the original payment (header Idempotent-Replayed: true) instead of creating a new one.', `Idempotent-Replayed: ${replay} · id ${p.id.slice(0,8)}…`);
   light(['api','db'], []);
+};
+$('hooktest').onclick = async () => {
+  const res = await fetch('/api/webhook/test', {method:'POST', headers: {Authorization: 'Bearer ' + SHOP_KEY}});
+  const b = await res.json().catch(() => ({}));
+  log('notify','Shop', b.delivered ? `Test webhook delivered to ${b.url}` : `Test webhook not delivered (${res.status})`,
+    b.delivered ? 'Signed like every webhook, with every secret the shop has active, and accepted by its endpoint. A merchant manages its URL and secrets itself: GET/PUT /api/webhook, POST /api/webhook/secrets (shown once), DELETE /api/webhook/secrets/{id} once it has switched over.'
+      : (b.error || b.detail || '') + ' The demo merchant also fails 40% of deliveries on purpose: a test is sent once, without retries.',
+    `POST /api/webhook/test → ${res.status}${b.eventId ? `, event ${b.eventId}` : ''}`);
+  light(['hook'], []);
 };
 $('statement').onclick = async () => {
   const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10); // yesterday, UTC

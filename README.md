@@ -166,7 +166,7 @@ Things to try:
 
 ## Access
 
-**Merchants** call the payment API (`/api/payments/**`), and read their [audit trail](#audit-trail) (`/api/audit`) and [statements](#merchant-statements) (`/api/statements/{date}`), with `Authorization: Bearer <api key>`. The merchant is the
+**Merchants** call the payment API (`/api/payments/**`), and read their [audit trail](#audit-trail) (`/api/audit`), [statements](#merchant-statements) (`/api/statements/{date}`) and [webhook settings](#webhook-settings) (`/api/webhook`), with `Authorization: Bearer <api key>`. The merchant is the
 key's owner: `merchantId` in the request body is optional, and must match the key if sent (`403` otherwise). A
 merchant sees only its own payments; anyone else's is a `404`, so it can't even tell which ids exist. Keys live in the
 `merchant_api_keys` table as SHA-256 hashes only (migration V10); a merchant may have several. Demo merchants, with
@@ -325,6 +325,7 @@ Every action someone takes on purpose is recorded in `audit_events` (migration V
 | `PAYMENT_CANCEL_REQUESTED`, `REFUND_REQUESTED` | merchant or ops (support) |
 | `LATE_SUCCESS_ACCEPTED`, `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED` | ops |
 | `CHARGEBACK_RECEIVED` | the provider (`actorType` `PROVIDER`), found on its settlement report |
+| `WEBHOOK_URL_CHANGED`, `WEBHOOK_SECRET_CREATED`, `WEBHOOK_SECRET_RETIRED` | merchant |
 | `DEAD_LETTER_REPLAY_STARTED`, `DEAD_LETTER_RESOLVED` | ops |
 | `SETTLEMENT_DISCREPANCY_RESOLVED` | ops |
 | `API_KEY_CREATED`, `API_KEY_REVOKED` | ops |
@@ -395,7 +396,8 @@ curl -s -H 'Authorization: Bearer demo-key-m_123' 'localhost:8080/api/audit?paym
 - Only the caller's merchant, taken from the key, never from a parameter. Another merchant's `paymentId` gives an
   empty page, like an unknown one. Filters: `paymentId`, `action`, `from`/`to`; `limit` 1–100, same cursor paging.
 - Only actions on its payments: `PAYMENT_CANCEL_REQUESTED`, `REFUND_REQUESTED`, `LATE_SUCCESS_ACCEPTED`,
-  `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED`, `CHARGEBACK_RECEIVED` (actor `"provider"`). API key and dead-letter events are ops-internal; asking for
+  `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED`, `CHARGEBACK_RECEIVED` (actor `"provider"`), and its own
+  webhook setting changes. API key and dead-letter events are ops-internal; asking for
   them is a `400` that lists the allowed actions.
 - Support stays anonymous: an ops action shows `actorType: OPS`, `actor: "support"`, never the username, and only
   `amount`, `currency` and `reason` details, never support's notes.
@@ -585,6 +587,37 @@ The payment stays `SUCCEEDED` (it was paid, then reversed) and shows it in `GET 
 `"chargeback": {"id", "reference", "amount", "currency", "chargedBackAt"}`. Ops still get the `CHARGEBACK`
 discrepancy, to dispute it or note why not. Try it in the demo page's "Bank takes the money back" scenario.
 
+## Webhook settings
+
+Each merchant manages its own webhook URL and signing secrets with its API key, without asking us to change config:
+
+```bash
+K='Authorization: Bearer demo-key-m_123'
+curl -s -H "$K" localhost:8080/api/webhook                                   # URL, where secrets come from, active secrets (ids only)
+curl -s -H "$K" -X PUT localhost:8080/api/webhook -H 'Content-Type: application/json' -d '{"url":"https://shop.example/webhooks"}'
+curl -s -H "$K" -X POST localhost:8080/api/webhook/secrets                   # 201 {"id","secret":"whsec_…"}: shown once
+curl -s -H "$K" -X DELETE localhost:8080/api/webhook/secrets/<old id>        # 204, once you verify with the new one
+curl -s -H "$K" -X POST localhost:8080/api/webhook/test                      # {"delivered":true,…}
+```
+
+- **URL**: the default for the merchant's payments that don't send `merchantCallbackUrl`. Checked like a
+  per-payment URL (`400` for a private address, a non-http(s) scheme, or `http` when HTTPS is required).
+  `{"url": null}` goes back to the app default. Such payments now store no URL of their own (migration V15) and are
+  sent to the merchant's URL **as it is at send time**, so a merchant that moves its endpoint also gets later refunds
+  and chargebacks of older payments there. A payment created with its own URL keeps it.
+- **Secrets**: `whsec_` + 32 random bytes, returned once (`Cache-Control: no-store`) and stored **encrypted**
+  (AES-256-GCM, bound to the merchant, key from `demo.merchant.secret-encryption-key`), not hashed: we need the secret
+  itself to sign. Every active secret signs (one `v1=` per secret), so rotation is: create the new one, switch your
+  verification to it, retire the old one. At most 3 active (`409` for a fourth); the last one can't be retired
+  (`409`), since that would quietly put the merchant back on the app-wide secret. A merchant without its own uses
+  `demo.merchant.webhook-secrets.<id>` from config if set, otherwise `demo.merchant.webhook-secret`;
+  `secretsSource` says which (`DATABASE`, `CONFIGURATION`, `DEFAULT`).
+- **Test**: sends a signed `webhook.test` event (event id `test-…`) to the merchant's current URL once, now, without
+  retries, and answers `200` with `delivered`, the URL, the HTTP status and the error if it failed.
+- **Audited**, in the merchant's own trail too: `WEBHOOK_URL_CHANGED` (with the URL), `WEBHOOK_SECRET_CREATED` and
+  `WEBHOOK_SECRET_RETIRED` (with the secret's id, never the secret).
+- Merchant key only: none is `401`, ops are `403`.
+
 ## Merchant statements
 
 Merchants reconcile their own books, so each can download what settled for it on a day, straight from the
@@ -698,6 +731,11 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   a finished day: each merchant gets only its own lines, totals and net as settled; CSV rows with signed amounts
   summing to the net and a formula-like key defused; ops read any merchant's; today and unreconciled days are `409`
   with `Retry-After`; who may call what. `StatementCsvTest`: CSV quoting.
+- `MerchantWebhookIntegrationTest`: a test event before and after; a new secret is shown once, stored encrypted and
+  signs the next payment's webhook (verified by the fake merchant); rotation signs with both, retiring the old one
+  works, the last one and a fourth one are `409`, another merchant's is `404`; URL checks, a test that can't be
+  delivered, back to the default; audit without secrets; who may call. `SecretCipherTest`: round trip, bound to
+  merchant and key, key size. `CallbackUrlPolicyTest`: a payment without its own URL goes to its merchant's.
 - `RefundWorkflowTest`: send, record the reference, poll until settled, notify; a provider failure or refusal is
   `FAILED` with its reason; outages are retried; no deadline (it outlasts the payment timeout); a webhook that
   gives up is dead-lettered with its refund.
@@ -775,6 +813,7 @@ The rules live in the settings' own records (`config/*Properties`), so they hold
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty), and link each alert to its dashboard panel.
 - Turn off Grafana's anonymous viewing and sign in through your identity provider; set the admin password from a secret.
 - Set the `ProviderSlow` threshold and the histogram buckets from your provider's real latency; the client timeouts (3 s connect, 10 s read, in `CallTimeouts`) must stay below the 15 s activity timeout, which is checked when the app starts.
+- Set `demo.merchant.secret-encryption-key` from a secret manager (or encrypt webhook secrets with a KMS), and plan how to re-encrypt them when that key rotates.
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) with MFA, and per-person accounts so the audit trail names a person, not `ops`.
 - Run the app as a database user that may only `INSERT` and `SELECT` on `audit_events` (the table's owner could drop its triggers), ship events to long-term storage, and decide how long to keep them.
 - Let merchants create and rotate their own API keys from a dashboard (today ops do it through the admin API), and expire keys that haven't been used for months.

@@ -24,7 +24,8 @@ public class Payment {
     @Column(nullable = false, length = 320)
     private String customerEmail;
 
-    @Column(nullable = false, length = 2048)
+    /** Null: the merchant's webhook URL at send time. */
+    @Column(length = 2048)
     private String merchantCallbackUrl;
 
     /** Reference the payment provider gave us; used for polling. */

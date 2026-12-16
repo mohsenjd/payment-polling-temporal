@@ -24,9 +24,14 @@ public class MerchantWebhookSender {
     private final ObjectMapper json;
     private final WebhookSecrets secrets;
     private final CallbackUrlPolicy policy;
+    private final MerchantWebhookStore store;
+    private final String appDefaultUrl;
 
     public MerchantWebhookSender(RestClient.Builder builder, ObjectMapper json, CallbackUrlPolicy policy,
-                                 WebhookSecrets secrets) {
+                                 WebhookSecrets secrets, MerchantWebhookStore store,
+                                 @org.springframework.beans.factory.annotation.Value("${demo.default-merchant-callback-url}") String appDefaultUrl) {
+        this.store = store;
+        this.appDefaultUrl = appDefaultUrl;
         this.policy = policy;
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(com.example.paymentpolling.workflow.CallTimeouts.CONNECT);
@@ -37,9 +42,13 @@ public class MerchantWebhookSender {
     }
 
     /**
+     * @param url the payment's own callback URL; null: the merchant's URL as it is now, else the app default
      * @throws CallbackUrlPolicy.UnsafeCallbackUrlException if the URL may not be called (final; don't retry)
      */
     public void send(String url, MerchantNotification event) {
+        if (url == null) {
+            url = store.url(event.merchantId()).orElse(appDefaultUrl);
+        }
         // Re-checked on every attempt: the host may resolve differently than when the payment was created,
         // and rows stored before the check existed were never validated.
         try {
