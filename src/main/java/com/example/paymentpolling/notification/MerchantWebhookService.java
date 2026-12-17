@@ -137,7 +137,7 @@ public class MerchantWebhookService {
         String eventId = "test-" + UUID.randomUUID();
         var event = new MerchantNotification(eventId, "webhook.test", null, merchantId, null, null, "TEST", null, Instant.now());
         try {
-            sender.send(url, event);
+            sender.send(url, event, WebhookDeliveryLog.Trigger.TEST);
             return new TestResult(true, url, eventId, 200, null);
         } catch (RestClientResponseException e) {
             return new TestResult(false, url, eventId, e.getStatusCode().value(), "Your endpoint answered " + e.getStatusCode().value());

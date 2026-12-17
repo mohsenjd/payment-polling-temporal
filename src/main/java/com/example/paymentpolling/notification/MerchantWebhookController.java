@@ -13,9 +13,11 @@ import org.springframework.web.bind.annotation.*;
 public class MerchantWebhookController {
 
     private final MerchantWebhookService service;
+    private final WebhookDeliveryService deliveries;
 
-    public MerchantWebhookController(MerchantWebhookService service) {
+    public MerchantWebhookController(MerchantWebhookService service, WebhookDeliveryService deliveries) {
         this.service = service;
+        this.deliveries = deliveries;
     }
 
     @GetMapping
@@ -49,5 +51,28 @@ public class MerchantWebhookController {
     @PostMapping("/test")
     public MerchantWebhookService.TestResult test(Authentication merchant) {
         return service.test(merchant.getName());
+    }
+
+    /** Delivery attempts, newest first; {@code next} is the {@code before} for the next page. */
+    @GetMapping("/deliveries")
+    public WebhookDeliveryService.Page deliveries(@RequestParam(required = false) String type,
+                                                  @RequestParam(required = false) Boolean failed,
+                                                  @RequestParam(required = false) UUID paymentId,
+                                                  @RequestParam(required = false) Long before,
+                                                  @RequestParam(required = false) Integer limit,
+                                                  Authentication merchant) {
+        return deliveries.list(merchant.getName(), type, failed, paymentId, before, limit);
+    }
+
+    /** Every attempt at one event, oldest first. */
+    @GetMapping("/deliveries/{eventId}")
+    public java.util.List<WebhookDeliveryLog.Delivery> event(@PathVariable String eventId, Authentication merchant) {
+        return deliveries.event(merchant.getName(), eventId);
+    }
+
+    /** 200 either way; {@code delivered} says whether the endpoint accepted it. 429 past the per-minute limit. */
+    @PostMapping("/deliveries/{eventId}/redeliver")
+    public WebhookDeliveryService.Redelivery redeliver(@PathVariable String eventId, Authentication merchant) {
+        return deliveries.redeliver(merchant.getName(), eventId, Actor.of(merchant));
     }
 }

@@ -76,12 +76,19 @@ public class DeadLetter {
         this.updatedAt = Instant.now();
     }
 
+    /** A replay that finishes after the letter was closed another way (resolved, redelivered) changes nothing. */
     public void replayFailed(String error) {
+        if (status != DeadLetterStatus.OPEN) {
+            return;
+        }
         replayAttempts++;
         failedAgain(error);
     }
 
     public void replayed() {
+        if (status != DeadLetterStatus.OPEN) {
+            return;
+        }
         replayAttempts++;
         close(DeadLetterStatus.REPLAYED, null);
     }

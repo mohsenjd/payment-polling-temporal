@@ -166,7 +166,7 @@ Things to try:
 
 ## Access
 
-**Merchants** call the payment API (`/api/payments/**`), and read their [audit trail](#audit-trail) (`/api/audit`), [statements](#merchant-statements) (`/api/statements/{date}`) and [webhook settings](#webhook-settings) (`/api/webhook`), with `Authorization: Bearer <api key>`. The merchant is the
+**Merchants** call the payment API (`/api/payments/**`), and read their [audit trail](#audit-trail) (`/api/audit`), [statements](#merchant-statements) (`/api/statements/{date}`) and [webhook settings and deliveries](#webhook-settings) (`/api/webhook`, [log](#webhook-delivery-log)), with `Authorization: Bearer <api key>`. The merchant is the
 key's owner: `merchantId` in the request body is optional, and must match the key if sent (`403` otherwise). A
 merchant sees only its own payments; anyone else's is a `404`, so it can't even tell which ids exist. Keys live in the
 `merchant_api_keys` table as SHA-256 hashes only (migration V10); a merchant may have several. Demo merchants, with
@@ -325,8 +325,8 @@ Every action someone takes on purpose is recorded in `audit_events` (migration V
 | `PAYMENT_CANCEL_REQUESTED`, `REFUND_REQUESTED` | merchant or ops (support) |
 | `LATE_SUCCESS_ACCEPTED`, `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED` | ops |
 | `CHARGEBACK_RECEIVED` | the provider (`actorType` `PROVIDER`), found on its settlement report |
-| `WEBHOOK_URL_CHANGED`, `WEBHOOK_SECRET_CREATED`, `WEBHOOK_SECRET_RETIRED` | merchant |
-| `DEAD_LETTER_REPLAY_STARTED`, `DEAD_LETTER_RESOLVED` | ops |
+| `WEBHOOK_URL_CHANGED`, `WEBHOOK_SECRET_CREATED`, `WEBHOOK_SECRET_RETIRED`, `WEBHOOK_REDELIVERED` | merchant |
+| `DEAD_LETTER_REPLAY_STARTED`, `DEAD_LETTER_RESOLVED` | ops (`DEAD_LETTER_RESOLVED` also the merchant, by redelivering) |
 | `SETTLEMENT_DISCREPANCY_RESOLVED` | ops |
 | `API_KEY_CREATED`, `API_KEY_REVOKED` | ops |
 
@@ -397,7 +397,7 @@ curl -s -H 'Authorization: Bearer demo-key-m_123' 'localhost:8080/api/audit?paym
   empty page, like an unknown one. Filters: `paymentId`, `action`, `from`/`to`; `limit` 1–100, same cursor paging.
 - Only actions on its payments: `PAYMENT_CANCEL_REQUESTED`, `REFUND_REQUESTED`, `LATE_SUCCESS_ACCEPTED`,
   `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED`, `CHARGEBACK_RECEIVED` (actor `"provider"`), and its own
-  webhook setting changes. API key and dead-letter events are ops-internal; asking for
+  webhook setting changes and redeliveries. API key and dead-letter events are ops-internal; asking for
   them is a `400` that lists the allowed actions.
 - Support stays anonymous: an ops action shows `actorType: OPS`, `actor: "support"`, never the username, and only
   `amount`, `currency` and `reason` details, never support's notes.
@@ -618,6 +618,35 @@ curl -s -H "$K" -X POST localhost:8080/api/webhook/test                      # {
   `WEBHOOK_SECRET_RETIRED` (with the secret's id, never the secret).
 - Merchant key only: none is `401`, ops are `403`.
 
+## Webhook delivery log
+
+Every attempt to deliver a webhook is recorded (migration V16), so a merchant can answer "we never got it" itself,
+and send the event again, instead of opening a ticket:
+
+```bash
+K='Authorization: Bearer demo-key-m_123'
+curl -s -H "$K" 'localhost:8080/api/webhook/deliveries?failed=true&limit=20'       # newest first; also type=, paymentId=
+curl -s -H "$K" "localhost:8080/api/webhook/deliveries?before=<next>"              # the next page
+curl -s -H "$K" localhost:8080/api/webhook/deliveries/<eventId>                    # every attempt at one event, oldest first
+curl -s -H "$K" -X POST localhost:8080/api/webhook/deliveries/<eventId>/redeliver  # {"delivered":true,"deadLetterResolved":…}
+```
+
+- **What's recorded**: event id and type, the payment (refund, chargeback) it's about, the URL, what sent it
+  (`AUTOMATIC` with Temporal's attempt number, `REPLAY` for an ops dead-letter replay, `TEST`, `REDELIVERY`), whether
+  it was delivered, the HTTP status or the error, and how long it took. Never the body or the signature. Written by
+  the sender on every attempt, outside any transaction; if the write fails, the delivery isn't failed or retried for it.
+- **Redelivery** rebuilds the event from what it's about (same event id, so a merchant that already has it
+  de-duplicates), sends it once to the URL it would go to now, signed with the current secrets, and answers `200`
+  with `delivered`, the status and the error. If the event was dead-lettered and this time it arrives, the dead letter
+  is resolved (audited, with the merchant as actor), so ops don't replay it a second time; a replay already running
+  can no longer reopen or overwrite it. Test events aren't redelivered (`409`: send a new test); another merchant's
+  event is `404`. At most `demo.webhook-deliveries.redeliveries-per-minute` (10) per merchant, then `429` with
+  `Retry-After`. Audited as `WEBHOOK_REDELIVERED`, in the merchant's own trail too.
+- **Retention**: `demo.webhook-deliveries.retention` (30 days), shown and kept; older attempts are deleted in batches
+  every `cleanup-interval` (1 h).
+- **Ops** see the same log for any merchant: `GET /api/admin/webhook-deliveries/{merchantId}` (same filters) and
+  `/api/admin/webhook-deliveries/{merchantId}/{eventId}`.
+
 ## Merchant statements
 
 Merchants reconcile their own books, so each can download what settled for it on a day, straight from the
@@ -731,6 +760,11 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   a finished day: each merchant gets only its own lines, totals and net as settled; CSV rows with signed amounts
   summing to the net and a formula-like key defused; ops read any merchant's; today and unreconciled days are `409`
   with `Retry-After`; who may call what. `StatementCsvTest`: CSV quoting.
+- `WebhookDeliveryIntegrationTest`: with the fake merchant down, every automatic attempt is listed with its attempt
+  number and status; a redelivery while down is recorded and leaves the dead letter open; once up, an ops replay is
+  recorded as `REPLAY`, and a merchant redelivery arrives and resolves the dead letter; audit. Paging, filters,
+  another merchant's events, test events, the per-minute limit (`429`), the ops view, who may call, retention and
+  cleanup.
 - `MerchantWebhookIntegrationTest`: a test event before and after; a new secret is shown once, stored encrypted and
   signs the next payment's webhook (verified by the fake merchant); rotation signs with both, retiring the old one
   works, the last one and a fourth one are `409`, another merchant's is `404`; URL checks, a test that can't be

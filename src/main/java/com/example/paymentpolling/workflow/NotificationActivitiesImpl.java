@@ -3,7 +3,7 @@ package com.example.paymentpolling.workflow;
 import com.example.paymentpolling.chargeback.Chargeback;
 import com.example.paymentpolling.chargeback.ChargebackStore;
 import com.example.paymentpolling.deadletter.NotificationChannel;
-import com.example.paymentpolling.merchant.MerchantNotification;
+import com.example.paymentpolling.notification.MerchantEvents;
 import com.example.paymentpolling.metrics.PaymentMetrics;
 import com.example.paymentpolling.notification.CallbackUrlPolicy;
 import com.example.paymentpolling.notification.EmailSender;
@@ -68,9 +68,7 @@ public class NotificationActivitiesImpl implements NotificationActivities {
         Payment p = load(paymentId);
         int attempt = Activity.getExecutionContext().getInfo().getAttempt();
         // Event id is stable across retries, so the merchant can safely de-duplicate.
-        var event = new MerchantNotification(p.getId() + ":" + p.getStatus(), "payment." + p.getStatus().name().toLowerCase(),
-                p.getId(), p.getMerchantId(), p.getAmount(), p.getCurrency(), p.getStatus().name(),
-                p.getFailureReason(), p.getFinalizedAt());
+        var event = MerchantEvents.payment(p);
         log.info("Notifying merchant {} about {} (attempt {})", p.getMerchantId(), event.eventId(), attempt);
         attempt(NotificationChannel.MERCHANT_WEBHOOK, () -> {
             try {
@@ -106,9 +104,7 @@ public class NotificationActivitiesImpl implements NotificationActivities {
     public void notifyMerchantOfRefund(String refundId) {
         var r = loadRefund(refundId);
         Payment p = load(r.getPaymentId().toString());
-        var event = new MerchantNotification(r.getId() + ":" + r.getStatus(), "refund." + r.getStatus().name().toLowerCase(),
-                p.getId(), p.getMerchantId(), r.getAmount(), r.getCurrency(), r.getStatus().name(), r.getFailureReason(),
-                r.getFinalizedAt(), r.getId());
+        var event = MerchantEvents.refund(r, p);
         log.info("Notifying merchant {} about {} (attempt {})", p.getMerchantId(), event.eventId(),
                 Activity.getExecutionContext().getInfo().getAttempt());
         attempt(NotificationChannel.MERCHANT_WEBHOOK, () -> {
@@ -138,8 +134,7 @@ public class NotificationActivitiesImpl implements NotificationActivities {
     public void notifyMerchantOfChargeback(String chargebackId) {
         Chargeback c = loadChargeback(chargebackId);
         Payment p = load(c.paymentId().toString());
-        var event = new MerchantNotification(c.id() + ":CHARGED_BACK", "payment.charged_back", p.getId(), p.getMerchantId(),
-                c.amount(), c.currency(), "CHARGED_BACK", null, c.chargedBackAt(), null, c.id());
+        var event = MerchantEvents.chargeback(c, p);
         log.info("Notifying merchant {} about {} (attempt {})", p.getMerchantId(), event.eventId(),
                 Activity.getExecutionContext().getInfo().getAttempt());
         attempt(NotificationChannel.MERCHANT_WEBHOOK, () -> {

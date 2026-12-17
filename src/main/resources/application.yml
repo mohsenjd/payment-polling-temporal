@@ -44,6 +44,10 @@ demo:
       m_northwind: [northwind-2026-12, northwind-2026-06]   # the demo page's shop, shown mid-rotation
     require-https-callbacks: false   # true in production; the demo's fake merchant is plain http on localhost
     fake-failure-rate: 0.4     # share of webhook deliveries the fake merchant rejects
+  webhook-deliveries:          # every webhook attempt, for merchants to look up (GET /api/webhook/deliveries)
+    retention: 30d
+    cleanup-interval: 1h
+    redeliveries-per-minute: 10   # POST /api/webhook/deliveries/{eventId}/redeliver, per merchant
   email:
     mode: log                  # log | smtp
     from: payments@example.com

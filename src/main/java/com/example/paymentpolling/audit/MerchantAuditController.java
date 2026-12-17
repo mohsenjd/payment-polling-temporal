@@ -29,10 +29,10 @@ public class MerchantAuditController {
     static final Set<AuditAction> VISIBLE = EnumSet.of(AuditAction.PAYMENT_CANCEL_REQUESTED, AuditAction.REFUND_REQUESTED,
             AuditAction.LATE_SUCCESS_ACCEPTED, AuditAction.RECONCILIATION_REFUNDED, AuditAction.RECONCILIATION_RESOLVED,
             AuditAction.CHARGEBACK_RECEIVED, AuditAction.WEBHOOK_URL_CHANGED, AuditAction.WEBHOOK_SECRET_CREATED,
-            AuditAction.WEBHOOK_SECRET_RETIRED);
+            AuditAction.WEBHOOK_SECRET_RETIRED, AuditAction.WEBHOOK_REDELIVERED);
 
     /** Details a merchant may see; anything else (support's notes) stays internal. */
-    private static final Set<String> VISIBLE_DETAILS = Set.of("amount", "currency", "reason", "url");
+    private static final Set<String> VISIBLE_DETAILS = Set.of("amount", "currency", "reason", "url", "event", "delivered");
 
     static final String SUPPORT = "support";
 

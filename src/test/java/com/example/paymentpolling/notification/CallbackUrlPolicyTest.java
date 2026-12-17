@@ -75,7 +75,7 @@ class CallbackUrlPolicyTest {
     @Test
     void senderRefusesUnsafeUrlBeforeSending() {
         var sender = new MerchantWebhookSender(RestClient.builder(), new ObjectMapper().findAndRegisterModules(), policy,
-                new WebhookSecrets(new WebhookSecrets.Properties("secret", null)), null, "http://localhost/unused");
+                new WebhookSecrets(new WebhookSecrets.Properties("secret", null)), null, null, "http://localhost/unused");
         var event = new MerchantNotification("e1", "payment.succeeded", UUID.randomUUID(), "m", BigDecimal.ONE, "EUR",
                 "SUCCEEDED", null, Instant.now());
 
@@ -89,7 +89,7 @@ class CallbackUrlPolicyTest {
         var store = org.mockito.Mockito.mock(MerchantWebhookStore.class);
         org.mockito.Mockito.when(store.url("m_moved")).thenReturn(java.util.Optional.of("http://10.1.2.3/hook"));
         var sender = new MerchantWebhookSender(RestClient.builder(), new ObjectMapper().findAndRegisterModules(), policy,
-                new WebhookSecrets(new WebhookSecrets.Properties("secret", null)), store, "http://localhost/unused");
+                new WebhookSecrets(new WebhookSecrets.Properties("secret", null)), store, null, "http://localhost/unused");
         var event = new MerchantNotification("e2", "refund.succeeded", UUID.randomUUID(), "m_moved", BigDecimal.ONE, "EUR",
                 "SUCCEEDED", null, Instant.now());
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> sender.send(null, event))

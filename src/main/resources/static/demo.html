@@ -162,9 +162,10 @@ a{color:var(--teal)}
         <button id="checknow" disabled>Support: check now</button>
         <button id="statement">Shop: download yesterday's statement</button>
         <button id="hooktest">Shop: send a test webhook</button>
+        <button id="hookwhy">Shop: why didn't I get that webhook?</button>
         <a id="wflink" class="small" href="#" target="_blank" rel="noopener" hidden>Open the workflow in Temporal UI ↗</a>
         <a class="small" href="http://localhost:8025" target="_blank" rel="noopener" id="mailpitlink">Mailpit ↗</a>
-        <div class="hint">Retry: sends the identical request with the same Idempotency-Key, as a shop would after a timeout. Check now: asks the workflow to poll the provider immediately instead of waiting for its next timer. Test webhook: asks us to send a signed webhook.test to the shop's endpoint now, as a merchant does after changing its URL or secret. Statement: what settled for this shop yesterday (UTC), as CSV, once that day has been reconciled against the provider's report.</div>
+        <div class="hint">Retry: sends the identical request with the same Idempotency-Key, as a shop would after a timeout. Check now: asks the workflow to poll the provider immediately instead of waiting for its next timer. Why didn't I get it: the shop looks up its latest failed delivery and has it sent again. Test webhook: asks us to send a signed webhook.test to the shop's endpoint now, as a merchant does after changing its URL or secret. Statement: what settled for this shop yesterday (UTC), as CSV, once that day has been reconciled against the provider's report.</div>
       </div>
     </section>
 
@@ -531,6 +532,26 @@ $('hooktest').onclick = async () => {
     b.delivered ? 'Signed like every webhook, with every secret the shop has active, and accepted by its endpoint. A merchant manages its URL and secrets itself: GET/PUT /api/webhook, POST /api/webhook/secrets (shown once), DELETE /api/webhook/secrets/{id} once it has switched over.'
       : (b.error || b.detail || '') + ' The demo merchant also fails 40% of deliveries on purpose: a test is sent once, without retries.',
     `POST /api/webhook/test → ${res.status}${b.eventId ? `, event ${b.eventId}` : ''}`);
+  light(['hook'], []);
+};
+$('hookwhy').onclick = async () => {
+  const auth = {Authorization: 'Bearer ' + SHOP_KEY};
+  const res = await fetch('/api/webhook/deliveries?failed=true&limit=1', {headers: auth});
+  const page = await res.json().catch(() => ({}));
+  const last = (page.deliveries || [])[0];
+  if (!last) {
+    log('notify','Shop','No failed webhook deliveries in the last 30 days',
+      'Every attempt is recorded: automatic ones and their retries, ops replays, tests and redeliveries. Make a payment while the merchant is down to see one.',
+      `GET /api/webhook/deliveries?failed=true → ${res.status}`);
+    return;
+  }
+  const why = `${last.eventType} (${last.eventId}) attempt ${last.attempt ?? '-'} at ${new Date(last.attemptedAt).toLocaleTimeString()}: ${last.error}`;
+  const again = await fetch(`/api/webhook/deliveries/${encodeURIComponent(last.eventId)}/redeliver`, {method:'POST', headers: auth});
+  const r = await again.json().catch(() => ({}));
+  log('notify','Shop', r.delivered ? 'Found the failed webhook and redelivered it' : `Found the failed webhook; redelivery: ${again.status}`,
+    why + (r.delivered ? '. Sent again with the same event id, so a shop that already has it de-duplicates.' : ` Redelivery: ${r.error || r.detail || ''}`)
+      + (r.deadLetterResolved ? ' Its dead letter is resolved, so ops won\'t replay it a second time.' : ''),
+    `GET /api/webhook/deliveries?failed=true → ${res.status}; POST …/redeliver → ${again.status}`);
   light(['hook'], []);
 };
 $('statement').onclick = async () => {
