@@ -60,4 +60,45 @@ public class MerchantWebhookStore {
     public void lockMerchant(String merchantId) {
         jdbc.sql("select id from merchants where id = ? for update").param(merchantId).query(String.class).optional();
     }
+
+    /** SQL for the id of the key a row is encrypted with (see {@link SecretCipher#keyIdOf}). */
+    private static final String KEY_ID = "case when ciphertext like 'v1:%' then 'default' else split_part(ciphertext, ':', 2) end";
+
+    public record KeyCount(String keyId, int active, int retired) {
+    }
+
+    /** How many secrets each key encrypts, active and retired. */
+    public List<KeyCount> countByKey() {
+        return jdbc.sql("select " + KEY_ID + " as key_id,"
+                        + " count(*) filter (where retired_at is null) as active,"
+                        + " count(*) filter (where retired_at is not null) as retired"
+                        + " from merchant_webhook_secrets group by 1 order by 1")
+                .query((rs, row) -> new KeyCount(rs.getString("key_id"), rs.getInt("active"), rs.getInt("retired"))).list();
+    }
+
+    /** Merchants with an active secret under this key. */
+    public List<String> merchantsWithKey(String keyId) {
+        return jdbc.sql("select distinct merchant_id from merchant_webhook_secrets where retired_at is null and "
+                        + KEY_ID + " = ? order by 1")
+                .param(keyId).query(String.class).list();
+    }
+
+    /**
+     * The next rows not in {@code keep} format (e.g. {@code v2:<current>:}), by id after {@code after}, locked
+     * until the caller's transaction ends. Retired ones too, so the old key can be dropped.
+     */
+    public List<StoredSecret> lockNotEncryptedAs(String keepPrefix, UUID after, int limit) {
+        return jdbc.sql("""
+                        select id, merchant_id, ciphertext, created_at from merchant_webhook_secrets
+                         where ciphertext not like ? and (cast(? as uuid) is null or id > ?)
+                         order by id limit ? for update""")
+                .params(keepPrefix.replace("_", "\\_").replace("%", "\\%") + "%", after, after, limit)
+                .query((rs, row) -> new StoredSecret(rs.getObject("id", UUID.class), rs.getString("merchant_id"),
+                        rs.getString("ciphertext"), rs.getTimestamp("created_at").toInstant()))
+                .list();
+    }
+
+    public void replaceCiphertext(UUID id, String ciphertext) {
+        jdbc.sql("update merchant_webhook_secrets set ciphertext = ? where id = ?").params(ciphertext, id).update();
+    }
 }

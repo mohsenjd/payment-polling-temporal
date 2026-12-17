@@ -141,6 +141,21 @@ groups:
             the settlement-<date> workflow keeps failing to fetch it (see the Temporal UI). Nothing is lost: the run
             keeps retrying, and POST /api/admin/settlements/{date}/run starts it again.
 
+      - alert: WebhookSecretsUnreadable
+        # A merchant's webhook secret is encrypted with a key this app doesn't have (removed from
+        # demo.merchant.secret-encryption-keys too early, or a wrong key): its webhooks fail rather than go out
+        # signed with something the merchant would reject. Either branch: rows we know about, or failures when signing.
+        expr: max(webhook_secrets_unreadable) > 0 or sum(increase(webhook_secret_decrypt_failures_total[10m])) > 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Merchant webhook secrets can't be decrypted"
+          description: >-
+            Webhooks of the merchants affected fail and retry until they are dead-lettered. GET
+            /api/admin/webhook-secrets/keys shows which key is missing; the app log names the merchants at startup.
+            Put that key back into demo.merchant.secret-encryption-keys and restart, then POST
+            /api/admin/webhook-secrets/re-encrypt before removing it again.
+
       - alert: ProviderErrorRateHigh
         # Provider calls are those to .../payments... and .../refunds...; the regex must match the whole uri label
         # (it includes the base path). With a real provider, filtering on client_name="<provider host>" is simpler.

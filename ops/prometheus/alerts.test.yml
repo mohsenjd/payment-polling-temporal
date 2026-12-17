@@ -377,3 +377,41 @@ tests:
             exp_annotations:
               summary: 40% of provider calls are failing
               description: "Activities retry, but sustained errors delay payment results and eat into the rate limit."
+
+  - name: a webhook secret under a key that isn't configured is critical
+    interval: 1m
+    input_series:
+      - series: 'webhook_secrets_unreadable{application="payment-polling-temporal"}'
+        values: '0 0 1 1 1 1 1 1'
+      - series: 'webhook_secret_decrypt_failures_total{application="payment-polling-temporal"}'
+        values: '0x7'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: WebhookSecretsUnreadable
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: WebhookSecretsUnreadable
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "Merchant webhook secrets can't be decrypted"
+              description: "Webhooks of the merchants affected fail and retry until they are dead-lettered. GET /api/admin/webhook-secrets/keys shows which key is missing; the app log names the merchants at startup. Put that key back into demo.merchant.secret-encryption-keys and restart, then POST /api/admin/webhook-secrets/re-encrypt before removing it again."
+
+  - name: failing to decrypt when signing alerts too, and stops once it stops
+    interval: 1m
+    input_series:
+      - series: 'webhook_secrets_unreadable{application="payment-polling-temporal"}'
+        values: '0x30'
+      - series: 'webhook_secret_decrypt_failures_total{application="payment-polling-temporal"}'
+        values: '0 0 2 4 6 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: WebhookSecretsUnreadable
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "Merchant webhook secrets can't be decrypted"
+              description: "Webhooks of the merchants affected fail and retry until they are dead-lettered. GET /api/admin/webhook-secrets/keys shows which key is missing; the app log names the merchants at startup. Put that key back into demo.merchant.secret-encryption-keys and restart, then POST /api/admin/webhook-secrets/re-encrypt before removing it again."
+      - eval_time: 25m
+        alertname: WebhookSecretsUnreadable
+        exp_alerts: []

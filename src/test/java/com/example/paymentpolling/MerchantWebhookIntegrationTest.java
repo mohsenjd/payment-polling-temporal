@@ -69,7 +69,7 @@ class MerchantWebhookIntegrationTest {
         assertThat(first).startsWith("whsec_").hasSizeGreaterThan(40);
         assertThat(secrets.forMerchant("m_hook")).containsExactly(first);
         assertThat(jdbc.sql("select ciphertext from merchant_webhook_secrets where id = ?::uuid").param(firstId)
-                .query(String.class).single()).startsWith("v1:").doesNotContain(first);
+                .query(String.class).single()).startsWith("v2:default:").doesNotContain(first);
         Map<String, Object> after = hook().getForObject("/api/webhook", Map.class);
         assertThat(after).containsEntry("secretsSource", "DATABASE");
         assertThat(after.toString()).doesNotContain(first);

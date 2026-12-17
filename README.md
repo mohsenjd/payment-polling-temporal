@@ -289,6 +289,7 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `RefundTakingLong` | the oldest pending refund is older than 30 min (refunds have no deadline; set this to your provider's) |
 | `SettlementDiscrepancies` | a settlement discrepancy has been open for 5 min |
 | `SettlementNotReconciled` | yesterday's settlement report still isn't reconciled 6 h into today (the latest reconciled day ended over 30 h ago) |
+| `WebhookSecretsUnreadable` (critical) | a merchant's webhook secret is encrypted with a key that isn't configured, or failed to decrypt while signing, for 2 min ([rotation](#rotating-the-encryption-key)) |
 
 ### Dashboard
 
@@ -326,6 +327,7 @@ Every action someone takes on purpose is recorded in `audit_events` (migration V
 | `LATE_SUCCESS_ACCEPTED`, `RECONCILIATION_REFUNDED`, `RECONCILIATION_RESOLVED` | ops |
 | `CHARGEBACK_RECEIVED` | the provider (`actorType` `PROVIDER`), found on its settlement report |
 | `WEBHOOK_URL_CHANGED`, `WEBHOOK_SECRET_CREATED`, `WEBHOOK_SECRET_RETIRED`, `WEBHOOK_REDELIVERED` | merchant |
+| `WEBHOOK_SECRETS_REENCRYPTED` | ops |
 | `DEAD_LETTER_REPLAY_STARTED`, `DEAD_LETTER_RESOLVED` | ops (`DEAD_LETTER_RESOLVED` also the merchant, by redelivering) |
 | `SETTLEMENT_DISCREPANCY_RESOLVED` | ops |
 | `API_KEY_CREATED`, `API_KEY_REVOKED` | ops |
@@ -618,6 +620,35 @@ curl -s -H "$K" -X POST localhost:8080/api/webhook/test                      # {
   `WEBHOOK_SECRET_RETIRED` (with the secret's id, never the secret).
 - Merchant key only: none is `401`, ops are `403`.
 
+### Rotating the encryption key
+
+Merchants' secrets are encrypted under a ring of keys with ids, so the key can change without losing them. New
+secrets use the current key, any configured key decrypts, and re-encryption moves the rest to the current key.
+Stored as `v2:<keyId>:…`; secrets written before key ids (`v1:…`) belong to the key `default`, which is
+`demo.merchant.secret-encryption-key`, and still decrypt.
+
+1. Add the new key and make it current, keeping the old one, then restart:
+   ```yaml
+   demo.merchant:
+     secret-encryption-key: <old>          # id "default" (or the old key under secret-encryption-keys)
+     secret-encryption-keys:
+       2027-01: <new, 32 bytes base64>
+     secret-encryption-key-id: 2027-01
+   ```
+   New secrets are encrypted with `2027-01`; existing ones keep working under `default`.
+2. `curl -u ops:… -X POST localhost:8080/api/admin/webhook-secrets/re-encrypt`: every secret, retired ones too, is
+   re-encrypted under the current key, 100 per transaction with the rows locked, so a secret created or retired
+   meanwhile isn't lost. Answers how many moved, which couldn't be read, and the key status. Safe to run again.
+   Audited (`WEBHOOK_SECRETS_REENCRYPTED`).
+3. `GET /api/admin/webhook-secrets/keys` lists each key with how many active and retired secrets it encrypts, and
+   `removable`: configured keys nothing uses any more. Once the old key is there, remove it and restart.
+
+Checked at startup: a current key id that isn't configured, a key that isn't 32 bytes of base64, or more than one key
+without `secret-encryption-key-id`, and the app doesn't start. Secrets under a key that isn't configured are named in
+the log with their merchants. Their webhooks fail (and are retried, then dead-lettered) rather than go out signed with
+another secret. `webhook_secrets_unreadable` and `webhook_secret_decrypt_failures_total` feed the critical alert
+`WebhookSecretsUnreadable`.
+
 ## Webhook delivery log
 
 Every attempt to deliver a webhook is recorded (migration V16), so a merchant can answer "we never got it" itself,
@@ -760,6 +791,12 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   a finished day: each merchant gets only its own lines, totals and net as settled; CSV rows with signed amounts
   summing to the net and a formula-like key defused; ops read any merchant's; today and unreconciled days are `409`
   with `Retry-After`; who may call what. `StatementCsvTest`: CSV quoting.
+- `SecretKeyRotationIntegrationTest`: running with an old and a new key, a secret written before key ids still signs;
+  one under a key that isn't configured makes its webhooks fail (counted, the gauge shows it) rather than sign with
+  another; re-encryption moves the old one to the new key, the same secret keeps signing, the unreadable one is
+  reported and left alone, the old key becomes removable; a new secret is under the new key; running again changes
+  nothing; audited; ops only. `SecretCipherTest`: also `v1` still decrypts, a ring decrypts with any key and encrypts
+  with the current one, the key id is bound to the ciphertext, and which settings make a valid ring.
 - `WebhookDeliveryIntegrationTest`: with the fake merchant down, every automatic attempt is listed with its attempt
   number and status; a redelivery while down is recorded and leaves the dead letter open; once up, an ops replay is
   recorded as `REPLAY`, and a merchant redelivery arrives and resolves the dead letter; audit. Paging, filters,
@@ -832,6 +869,8 @@ wait (2s): Temporal refuses a retry policy whose cap is below its first interval
 | `demo.reconciliation.window` | longer than `initial-interval`, or every case goes to a person without asking the provider |
 | `demo.polling.polls-before-continue-as-new`, `unknown-reference-limit`, `bulk.passes-before-continue-as-new` | at least 1 |
 | `demo.polling.bulk.page-size`, `demo.settlement.page-size` | 1 to 1000; `demo.settlement.catch-up-days` 1 to 366 |
+| `demo.merchant.secret-encryption-key(s)`, `secret-encryption-key-id` | each key 32 bytes of base64, ids 1-32 of `A-Z a-z 0-9 - _`; the current id is one of them; more than one key needs the id ([rotation](#rotating-the-encryption-key)) |
+| `demo.webhook-deliveries.*` | retention and cleanup interval above 0; 1 to 1000 redeliveries a minute |
 | HTTP connect + read timeout (3 s + 10 s, in `CallTimeouts`) | below the activity timeout (15 s), so the client gives up first and the activity retries cleanly |
 
 The rules live in the settings' own records (`config/*Properties`), so they hold wherever the settings are bound;
@@ -847,7 +886,7 @@ The rules live in the settings' own records (`config/*Properties`), so they hold
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty), and link each alert to its dashboard panel.
 - Turn off Grafana's anonymous viewing and sign in through your identity provider; set the admin password from a secret.
 - Set the `ProviderSlow` threshold and the histogram buckets from your provider's real latency; the client timeouts (3 s connect, 10 s read, in `CallTimeouts`) must stay below the 15 s activity timeout, which is checked when the app starts.
-- Set `demo.merchant.secret-encryption-key` from a secret manager (or encrypt webhook secrets with a KMS), and plan how to re-encrypt them when that key rotates.
+- Set `demo.merchant.secret-encryption-key(s)` from a secret manager (or encrypt webhook secrets with a KMS), and rotate it on a schedule and whenever someone with access leaves ([how](#rotating-the-encryption-key)).
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) with MFA, and per-person accounts so the audit trail names a person, not `ops`.
 - Run the app as a database user that may only `INSERT` and `SELECT` on `audit_events` (the table's owner could drop its triggers), ship events to long-term storage, and decide how long to keep them.
 - Let merchants create and rotate their own API keys from a dashboard (today ops do it through the admin API), and expire keys that haven't been used for months.
