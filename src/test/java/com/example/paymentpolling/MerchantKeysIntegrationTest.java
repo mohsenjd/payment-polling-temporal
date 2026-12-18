@@ -35,7 +35,7 @@ class MerchantKeysIntegrationTest {
     }
 
     private TestRestTemplate withKey(String key) {
-        return new TestRestTemplate(new RestTemplateBuilder().rootUri(http.getRootUri())
+        return new TestRestTemplate(TestMerchants.builder().rootUri(http.getRootUri())
                 .defaultHeader("Authorization", "Bearer " + key));
     }
 

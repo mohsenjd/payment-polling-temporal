@@ -85,7 +85,7 @@ class SecurityIntegrationTest {
         assertThat(anonymous.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE)).startsWith("Bearer");
         assertThat(anonymous.getBody()).contains("Authorization: Bearer");
 
-        var forged = new TestRestTemplate(new org.springframework.boot.web.client.RestTemplateBuilder()
+        var forged = new TestRestTemplate(TestMerchants.builder()
                 .rootUri(http.getRootUri()).defaultHeader("Authorization", "Bearer not-a-real-key"));
         assertThat(forged.postForEntity("/api/payments", ORDER, String.class).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(http.getForEntity("/api/payments/" + java.util.UUID.randomUUID(), String.class).getStatusCode())
@@ -125,7 +125,7 @@ class SecurityIntegrationTest {
 
     /** A client at {@code address}: the test app trusts 127.0.0.1 as a proxy, so X-Forwarded-For is believed. */
     private TestRestTemplate at(String address, String authorization) {
-        var builder = new org.springframework.boot.web.client.RestTemplateBuilder().rootUri(http.getRootUri())
+        var builder = TestMerchants.builder().rootUri(http.getRootUri())
                 .defaultHeader("X-Forwarded-For", address);
         if (authorization != null) {
             builder = builder.defaultHeader("Authorization", authorization);
@@ -189,7 +189,7 @@ class SecurityIntegrationTest {
     // --- wrong ops passwords per client address (demo.ops-login-limit: 10 at once, then one every 6 s) ---
 
     private TestRestTemplate at(String address, String user, String password) {
-        return new TestRestTemplate(new org.springframework.boot.web.client.RestTemplateBuilder().rootUri(http.getRootUri())
+        return new TestRestTemplate(TestMerchants.builder().rootUri(http.getRootUri())
                 .defaultHeader("X-Forwarded-For", address)
                 .basicAuthentication(user, password));
     }

@@ -34,7 +34,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
         "demo.merchant.fake-failure-rate=0",
         "demo.polling.initial-interval=200ms",
         "demo.settlement.daily-run=false",
-        "demo.webhook-deliveries.on-demand-sends-per-minute=6",
+        "demo.webhook-deliveries.on-demand-sends-per-minute=1", // refills slower than the test runs, even on CI
         "demo.webhook-deliveries.on-demand-burst=6",
 })
 class WebhookDeliveryIntegrationTest {
@@ -143,7 +143,7 @@ class WebhookDeliveryIntegrationTest {
         }
         ResponseEntity<String> limited = other().postForEntity(url, null, String.class);
         assertThat(limited.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-        assertThat(Integer.parseInt(limited.getHeaders().getFirst("Retry-After"))).isBetween(1, 10);
+        assertThat(Integer.parseInt(limited.getHeaders().getFirst("Retry-After"))).isBetween(1, 60);
         assertThat(other().postForEntity("/api/webhook/test", null, String.class).getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
 
         // Ops see the same log for any merchant; merchants can't use the ops view.

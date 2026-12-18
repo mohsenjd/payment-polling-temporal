@@ -17,6 +17,10 @@ spring:
   docker:
     compose:
       lifecycle-management: start-only   # keep containers (and data) running after the app stops
+  http:
+    client:
+      factory: jdk           # auto-configured HTTP clients stay on the JDK HttpClient (as before); only webhooks use Apache HttpClient
+                             # (MerchantWebhookSender), whose defaults would otherwise also retry 429/503 by themselves
   mail:                      # used only when demo.email.mode=smtp (Mailpit from docker-compose)
     host: localhost
     port: 1025
