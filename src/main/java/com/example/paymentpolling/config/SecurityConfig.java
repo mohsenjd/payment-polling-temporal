@@ -92,9 +92,13 @@ public class SecurityConfig {
 
     @Bean
     @Order(2)
-    SecurityFilterChain securityFilterChain(HttpSecurity http, OpsLoginLimiter opsLogins, ClientAddresses addresses)
-            throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, OpsLoginLimiter opsLogins, ClientAddresses addresses,
+                                            org.springframework.core.env.Environment env) throws Exception {
+        boolean production = ProductionReadiness.isProduction(env);
         http.authorizeHttpRequests(auth -> auth
+                        // Production mode: the demo page and the fake provider and merchant don't exist for anyone.
+                        .requestMatchers("/demo.html", "/fake-psp/**", "/fake-merchant/**")
+                        .access((authentication, context) -> new org.springframework.security.authorization.AuthorizationDecision(!production))
                         .requestMatchers(EndpointRequest.to("health", "info")).permitAll()
                         .requestMatchers(EndpointRequest.to("prometheus")).hasAnyRole(METRICS, OPS)
                         .requestMatchers(EndpointRequest.toAnyEndpoint()).hasRole(OPS)

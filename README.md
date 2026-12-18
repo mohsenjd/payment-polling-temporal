@@ -759,6 +759,10 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   calls and the metrics endpoint alike, while credentials that worked, other addresses and Prometheus carry on; made-up
   usernames are counted as `other`. `OpsLoginLimiterTest`: the bucket on a fake clock, remembered credentials expire,
   usernames are logged on one line.
+- `ProductionReadinessTest`: the shipped `application.yml` names all 11 demo settings, a clean configuration starts,
+  each rule on its own, and production mode (property or `prod` profile) refuses to start where the demo only warns.
+  `ProductionModeIntegrationTest`: in production mode the demo page and the fake provider and merchant answer `403`,
+  ops included, while health and the payment API work.
 - `BulkPollingIntegrationTest`: 12 payments in bulk mode settle through the changes feed over real
   HTTP with **zero** per-payment status calls, across multiple pages.
 - `PendingPaymentStarterTest`: a payment saved without a workflow gets one started, exactly once.
@@ -885,8 +889,31 @@ wait (2s): Temporal refuses a retry policy whose cap is below its first interval
 The rules live in the settings' own records (`config/*Properties`), so they hold wherever the settings are bound;
 `ConfigRulesTest` checks each one against the real `application.yml`.
 
+### Production mode
+
+Start the app with `demo.production=true` (or the Spring profile `prod`) and it refuses to start while anything from
+the demo is left, listing every such setting at once. Without it the same list is a warning in the startup log, so the
+demo and the tests run as before. `ProductionReadiness` checks, after the database is migrated and before the web
+server opens:
+
+| Refused | Because |
+|---|---|
+| `{noop}` or demo ops / metrics passwords | not a `{bcrypt}` (or `{argon2}`, `{scrypt}`, `{pbkdf2}`) hash |
+| `webhook-secret` `change-me`, or any signing secret under 32 characters | guessable; the demo's are in the repository |
+| the demo `secret-encryption-key`, as the current key or one still in the ring | in the repository, so merchants' stored secrets would be readable |
+| `require-https-callbacks: false`; a default callback URL that is not https or is the fake merchant | webhooks would go out unencrypted, or nowhere real |
+| `demo.psp.base-url` at the built-in fake provider | |
+| `demo.email.mode` other than `smtp` | customers' emails would only be logged |
+| the default database password (`payments`) | |
+| the merchant rate limit or the failed-authentication limit turned off | |
+| `trusted-proxies` of `0.0.0.0/0`, `::/0` or `*` | any client could pick its own address with `X-Forwarded-For` |
+| the published API keys (`demo-key-…`, `test-key-…`) still active in the database | anyone who read the repository could call the API as those merchants; revoke them with the admin API |
+
+In production mode `/demo.html`, `/fake-psp/**` and `/fake-merchant/**` also answer `403` to everyone, ops included.
+
 ### Before production
 
+- Start with `demo.production=true` ([production mode](#production-mode)): the app then refuses to start on any demo setting.
 - Run Temporal as a proper cluster (or Temporal Cloud) instead of the dev server.
 - Use realistic polling values, e.g. initial 10s, max 10m, timeout 24h–72h depending on the payment method.
 - Size the reconciliation window to how late your provider can settle (often days).

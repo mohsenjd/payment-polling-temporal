@@ -34,6 +34,8 @@ spring:
         - com.example.paymentpolling.workflow
 
 demo:
+  production: false            # true (or the Spring profile prod): refuse to start while any demo setting is left
+                               # (README, "Production mode"); false: the same list is a startup warning
   default-merchant-callback-url: http://localhost:${server.port}/fake-merchant/webhook
   psp:
     base-url: http://localhost:${server.port}/fake-psp
