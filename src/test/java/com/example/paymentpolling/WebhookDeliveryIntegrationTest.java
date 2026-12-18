@@ -34,7 +34,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
         "demo.merchant.fake-failure-rate=0",
         "demo.polling.initial-interval=200ms",
         "demo.settlement.daily-run=false",
-        "demo.webhook-deliveries.redeliveries-per-minute=3",
+        "demo.webhook-deliveries.on-demand-sends-per-minute=6",
+        "demo.webhook-deliveries.on-demand-burst=6",
 })
 class WebhookDeliveryIntegrationTest {
 
@@ -133,7 +134,7 @@ class WebhookDeliveryIntegrationTest {
         assertThat(deliv().postForEntity("/api/webhook/deliveries/" + testEvent + "/redeliver", null, String.class)
                 .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
 
-        // A few redeliveries a minute, then 429 with Retry-After.
+        // Test webhooks and redeliveries share a small budget (6 here: 3 tests above + 3 redeliveries), then 429.
         UUID p = pay(other(), "33.00");
         await().atMost(Duration.ofSeconds(30)).until(() -> merchant.list().stream().anyMatch(e -> (p + ":SUCCEEDED").equals(e.eventId())));
         String url = "/api/webhook/deliveries/" + p + ":SUCCEEDED/redeliver";
@@ -142,7 +143,8 @@ class WebhookDeliveryIntegrationTest {
         }
         ResponseEntity<String> limited = other().postForEntity(url, null, String.class);
         assertThat(limited.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-        assertThat(limited.getHeaders().getFirst("Retry-After")).isEqualTo("60");
+        assertThat(Integer.parseInt(limited.getHeaders().getFirst("Retry-After"))).isBetween(1, 10);
+        assertThat(other().postForEntity("/api/webhook/test", null, String.class).getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
 
         // Ops see the same log for any merchant; merchants can't use the ops view.
         assertThat((List<?>) ops().getForObject("/api/admin/webhook-deliveries/m_deliv_other?type=webhook.test", Map.class)

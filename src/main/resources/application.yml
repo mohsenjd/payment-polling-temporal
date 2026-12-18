@@ -52,7 +52,8 @@ demo:
   webhook-deliveries:          # every webhook attempt, for merchants to look up (GET /api/webhook/deliveries)
     retention: 30d
     cleanup-interval: 1h
-    redeliveries-per-minute: 10   # POST /api/webhook/deliveries/{eventId}/redeliver, per merchant
+    on-demand-sends-per-minute: 6  # test webhooks + redeliveries a merchant may ask for (we POST to its URL), on average
+    on-demand-burst: 5             # and at once; over it: 429 + Retry-After
   email:
     mode: log                  # log | smtp
     from: payments@example.com

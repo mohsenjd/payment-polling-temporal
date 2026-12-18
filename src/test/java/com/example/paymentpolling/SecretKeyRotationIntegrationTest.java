@@ -69,7 +69,7 @@ class SecretKeyRotationIntegrationTest {
         // A secret under a missing key: no webhook goes out signed with anything else; counted.
         Map<String, Object> failing = test("m_rot_other");
         assertThat(failing).containsEntry("delivered", false);
-        assertThat((String) failing.get("error")).contains("key 'gone', which is not configured");
+        assertThat(failing.get("error")).isEqualTo(com.example.paymentpolling.notification.DeliveryErrors.CANT_SIGN); // no key ids for merchants
         assertThat(metrics()).containsPattern("webhook_secret_decrypt_failures_total\\{[^}]*} [1-9]");
 
         // Re-encrypt: the old one moves to k2 (same secret), the unreadable one is reported and left alone.

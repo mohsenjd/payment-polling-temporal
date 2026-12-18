@@ -615,7 +615,12 @@ curl -s -H "$K" -X POST localhost:8080/api/webhook/test                      # {
   `demo.merchant.webhook-secrets.<id>` from config if set, otherwise `demo.merchant.webhook-secret`;
   `secretsSource` says which (`DATABASE`, `CONFIGURATION`, `DEFAULT`).
 - **Test**: sends a signed `webhook.test` event (event id `test-…`) to the merchant's current URL once, now, without
-  retries, and answers `200` with `delivered`, the URL, the HTTP status and the error if it failed.
+  retries, and answers `200` with `delivered`, the URL, the HTTP status and the error if it failed. The error is a
+  fixed category ("Your endpoint answered 503", "Could not connect to your endpoint", "did not answer in time",
+  "TLS failed", …), never the exception's own text, which could name internal addresses or help map what the server
+  can reach. Test events and redeliveries make our server POST to a URL the merchant chose, so together they get a
+  small budget per merchant, taken before anything is sent: `demo.webhook-deliveries.on-demand-burst` (5) at once,
+  then `on-demand-sends-per-minute` (6), then `429` with `Retry-After`.
 - **Audited**, in the merchant's own trail too: `WEBHOOK_URL_CHANGED` (with the URL), `WEBHOOK_SECRET_CREATED` and
   `WEBHOOK_SECRET_RETIRED` (with the secret's id, never the secret).
 - Merchant key only: none is `401`, ops are `403`.
@@ -671,7 +676,7 @@ curl -s -H "$K" -X POST localhost:8080/api/webhook/deliveries/<eventId>/redelive
   with `delivered`, the status and the error. If the event was dead-lettered and this time it arrives, the dead letter
   is resolved (audited, with the merchant as actor), so ops don't replay it a second time; a replay already running
   can no longer reopen or overwrite it. Test events aren't redelivered (`409`: send a new test); another merchant's
-  event is `404`. At most `demo.webhook-deliveries.redeliveries-per-minute` (10) per merchant, then `429` with
+  event is `404`. Shares the test webhooks' budget (5 at once, then 6 a minute per merchant), then `429` with
   `Retry-After`. Audited as `WEBHOOK_REDELIVERED`, in the merchant's own trail too.
 - **Retention**: `demo.webhook-deliveries.retention` (30 days), shown and kept; older attempts are deleted in batches
   every `cleanup-interval` (1 h).
@@ -797,10 +802,14 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   reported and left alone, the old key becomes removable; a new secret is under the new key; running again changes
   nothing; audited; ops only. `SecretCipherTest`: also `v1` still decrypts, a ring decrypts with any key and encrypts
   with the current one, the key id is bound to the ciphertext, and which settings make a valid ring.
+- `CheckedDnsResolverTest`: a name with any internal address is refused by the webhook client's resolver; a URL that
+  passes the check but whose name now resolves to loopback reaches nothing, while the configured default does.
+  `DeliveryErrorsTest`: merchants get a category, never addresses or class names. `WebhookSendLimiterTest`: a burst,
+  then one every 10 s, per merchant.
 - `WebhookDeliveryIntegrationTest`: with the fake merchant down, every automatic attempt is listed with its attempt
   number and status; a redelivery while down is recorded and leaves the dead letter open; once up, an ops replay is
   recorded as `REPLAY`, and a merchant redelivery arrives and resolves the dead letter; audit. Paging, filters,
-  another merchant's events, test events, the per-minute limit (`429`), the ops view, who may call, retention and
+  another merchant's events, test events, the shared test/redelivery budget (`429`), the ops view, who may call, retention and
   cleanup.
 - `MerchantWebhookIntegrationTest`: a test event before and after; a new secret is shown once, stored encrypted and
   signs the next payment's webhook (verified by the fake merchant); rotation signs with both, retiring the old one
@@ -839,7 +848,7 @@ and the Hibernate schema validation are exercised on every build.
 | Canceling a pending payment | `POST /api/payments/{id}/cancel` signals the workflow (`202`): it wakes from its timer and calls the provider's cancel instead of the next status check. The provider has the final word: `CANCELED`, or `409` with the status it already settled at, which the payment then gets (`SUCCEEDED` stays paid; that needs a refund). If the provider is down, the workflow keeps trying on its usual schedule and the payment stays `PENDING`. A cancel during submission is sent once the provider has the reference. Not before: until then nothing exists to cancel. Already final → `409` from the API. No `getVersion` needed: the new code only runs after a cancel signal, which no older history contains (the replay test checks it). The reason records who asked; customer and merchant are notified (`payment.canceled`). |
 | Provider doesn't know our reference | A 404 on a status read is not retried. After `demo.polling.unknown-reference-limit` (3) such answers in a row, polling stops and the payment is `EXPIRED` with the reason, instead of polling a dead reference until the deadline; reconciliation then flags it (`UNKNOWN_REFERENCE`) for a person. A real answer resets the count, an outage doesn't. Not `FAILED`: we can't prove no money moved. Workflows that started before this change keep the old behaviour (`Workflow.getVersion`). |
 | Client retries `POST /api/payments` (timeout, network blip) | Send an `Idempotency-Key` header (e.g. a UUID per checkout attempt). Same merchant + key + request → the original payment, `201` with `Idempotent-Replayed: true`; same key with a different request → `422`. A unique index on `(merchant_id, idempotency_key)` makes concurrent retries create exactly one payment. The request is compared by a SHA-256 of its normalised fields, so `25` and `25.00` match. Keys are kept with the payment, not expired. Without the header, every request creates a payment. |
-| Caller-supplied callback URL (SSRF) | `merchantCallbackUrl` must be http(s) (`demo.merchant.require-https-callbacks=true` for https only), without credentials, and must not resolve to a loopback, private, link-local (cloud metadata), CGNAT or unique-local address. Checked on create (400) and again before every webhook attempt; an unsafe URL is dead-lettered without retrying. POST redirects aren't followed. DNS rebinding between the check and the request is not covered: in production, also send webhooks through an egress proxy. The configured default URL is exempt. |
+| Caller-supplied callback URL (SSRF) | `merchantCallbackUrl` must be http(s) (`demo.merchant.require-https-callbacks=true` for https only), without credentials, and must not resolve to a loopback, private, link-local (cloud metadata), CGNAT or unique-local address. Checked on create (400) and again before every webhook attempt; an unsafe URL is dead-lettered without retrying. No redirects are followed. The webhook client (Apache HttpClient) resolves names with a resolver that applies the same address rules to the addresses it actually connects to, so DNS rebinding between the check and the request gets nowhere (`CheckedDnsResolverTest` proves a name that turns into loopback reaches nothing). The client also keeps no cookies, ignores proxy settings from the environment and never retries by itself. The configured default URL is exempt. An egress proxy with the same rules is still good defence in depth. |
 | Amounts and currencies | `currency` must be an ISO 4217 code (any case, stored upper-case), and `amount` may have at most that currency's decimal places (JPY 0, EUR 2), so nothing is rounded. 3-decimal currencies (KWD, BHD, …) are rejected until `payments.amount` stores more than 2 decimals. Validation errors come back as a problem detail with an `errors` map naming each field. |
 | Merchant endpoint down | Webhook activity retries with backoff for up to 1 day, independently of the email. The event id (`<paymentId>:<status>`) is stable so merchants can de-duplicate. Each attempt is signed afresh, so a retried webhook stays valid. |
 | Webhook authenticity and replay | `X-Signature: t=<unix seconds>,v1=<HMAC-SHA256(secret, "<t>.<raw body>")>`. The timestamp is signed with the body, so merchants reject anything older than 5 minutes: a captured webhook can't be replayed later. Secrets are per merchant (`demo.merchant.webhook-secrets`, falling back to `webhook-secret`). During a rotation every listed secret signs (one `v1` each), so the merchant can switch secrets with no gap. `WebhookSignature.verify` is what a merchant runs; the fake merchant uses it and rejects bad or stale signatures with 400. |
@@ -870,7 +879,7 @@ wait (2s): Temporal refuses a retry policy whose cap is below its first interval
 | `demo.polling.polls-before-continue-as-new`, `unknown-reference-limit`, `bulk.passes-before-continue-as-new` | at least 1 |
 | `demo.polling.bulk.page-size`, `demo.settlement.page-size` | 1 to 1000; `demo.settlement.catch-up-days` 1 to 366 |
 | `demo.merchant.secret-encryption-key(s)`, `secret-encryption-key-id` | each key 32 bytes of base64, ids 1-32 of `A-Z a-z 0-9 - _`; the current id is one of them; more than one key needs the id ([rotation](#rotating-the-encryption-key)) |
-| `demo.webhook-deliveries.*` | retention and cleanup interval above 0; 1 to 1000 redeliveries a minute |
+| `demo.webhook-deliveries.*` | retention and cleanup interval above 0; `on-demand-sends-per-minute` 1 to 600, `on-demand-burst` 1 to 100 |
 | HTTP connect + read timeout (3 s + 10 s, in `CallTimeouts`) | below the activity timeout (15 s), so the client gives up first and the activity retries cleanly |
 
 The rules live in the settings' own records (`config/*Properties`), so they hold wherever the settings are bound;

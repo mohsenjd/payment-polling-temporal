@@ -8,14 +8,18 @@ import java.net.UnknownHostException;
 import java.time.Duration;
 import java.time.Instant;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.util.Timeout;
+import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 /**
  * POSTs a signed JSON event to the merchant's callback URL. Any non-2xx throws, so the activity retries. Each attempt
  * is signed afresh with the current time (see {@link WebhookSignature}), so a retried delivery stays valid while a
- * copy captured in transit expires. Every attempt is written to the {@link WebhookDeliveryLog}, delivered or not.
+ * copy captured in transit expires. Internal addresses are refused twice: by {@link CallbackUrlPolicy} before
+ * sending, and by the client's resolver for the connection itself. Every attempt is written to the {@link WebhookDeliveryLog}, delivered or not.
  */
 @Component
 public class MerchantWebhookSender {
@@ -30,19 +34,53 @@ public class MerchantWebhookSender {
 
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(MerchantWebhookSender.class);
 
+    @org.springframework.beans.factory.annotation.Autowired
     public MerchantWebhookSender(RestClient.Builder builder, ObjectMapper json, CallbackUrlPolicy policy,
                                  WebhookSecrets secrets, MerchantWebhookStore store, WebhookDeliveryLog deliveries,
                                  @org.springframework.beans.factory.annotation.Value("${demo.default-merchant-callback-url}") String appDefaultUrl) {
+        this(builder, json, policy, secrets, store, deliveries, appDefaultUrl, java.net.InetAddress::getAllByName);
+    }
+
+    MerchantWebhookSender(RestClient.Builder builder, ObjectMapper json, CallbackUrlPolicy policy,
+                          WebhookSecrets secrets, MerchantWebhookStore store, WebhookDeliveryLog deliveries,
+                          String appDefaultUrl, CheckedDnsResolver.Lookup lookup) {
         this.store = store;
         this.deliveries = deliveries;
         this.appDefaultUrl = appDefaultUrl;
         this.policy = policy;
-        var factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(com.example.paymentpolling.workflow.CallTimeouts.CONNECT);
-        factory.setReadTimeout(com.example.paymentpolling.workflow.CallTimeouts.READ);
-        this.http = builder.requestFactory(factory).build();
+        this.http = builder.requestFactory(new HttpComponentsClientHttpRequestFactory(httpClient(
+                new CheckedDnsResolver(lookup, java.net.URI.create(appDefaultUrl).getHost())))).build();
         this.json = json;
         this.secrets = secrets;
+    }
+
+    /**
+     * The client every webhook goes through. Its resolver refuses internal addresses for the connection itself (see
+     * {@link CheckedDnsResolver}); it follows no redirects (a public URL can't bounce the POST inward), keeps no
+     * cookies, ignores proxy settings from the environment, and never retries by itself (Temporal does).
+     */
+    private static org.apache.hc.client5.http.classic.HttpClient httpClient(CheckedDnsResolver dns) {
+        var timeouts = org.apache.hc.client5.http.config.ConnectionConfig.custom()
+                .setConnectTimeout(Timeout.of(com.example.paymentpolling.workflow.CallTimeouts.CONNECT))
+                .setSocketTimeout(Timeout.of(com.example.paymentpolling.workflow.CallTimeouts.READ))
+                .build();
+        var connections = PoolingHttpClientConnectionManagerBuilder.create()
+                .setDnsResolver(dns)
+                .setDefaultConnectionConfig(timeouts)
+                .setMaxConnTotal(50)
+                .setMaxConnPerRoute(5)
+                .build();
+        return HttpClients.custom()
+                .setConnectionManager(connections)
+                .setDefaultRequestConfig(org.apache.hc.client5.http.config.RequestConfig.custom()
+                        .setResponseTimeout(Timeout.of(com.example.paymentpolling.workflow.CallTimeouts.READ))
+                        .setRedirectsEnabled(false).build())
+                .disableRedirectHandling()
+                .disableCookieManagement()
+                .disableAuthCaching()
+                .disableAutomaticRetries()
+                .setUserAgent("payment-polling-webhooks/1")
+                .build();
     }
 
     /**
@@ -78,10 +116,10 @@ public class MerchantWebhookSender {
             status = deliver(url, event);
         } catch (org.springframework.web.client.RestClientResponseException e) {
             status = e.getStatusCode().value();
-            error = "Your endpoint answered " + status;
+            error = DeliveryErrors.describe(e);
             throw e;
         } catch (RuntimeException e) {
-            error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            error = DeliveryErrors.describe(e); // a category, never the raw text (it goes to the merchant)
             throw e;
         } finally {
             record(url, event, trigger, attempt, error == null, status, error,

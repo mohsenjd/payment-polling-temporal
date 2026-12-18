@@ -25,7 +25,6 @@ import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -50,13 +49,16 @@ public class WebhookDeliveryService {
     private final DeadLetterService deadLetterService;
     private final AuditTrail audit;
     private final org.springframework.transaction.support.TransactionTemplate tx;
+    private final WebhookSendLimiter limiter;
     private final Clock clock = Clock.systemUTC();
 
     public WebhookDeliveryService(WebhookDeliveryLog deliveries, WebhookDeliveryProperties props,
                                   MerchantWebhookSender sender, PaymentRepository payments, RefundRepository refunds,
                                   ChargebackStore chargebacks, DeadLetterRepository deadLetters,
                                   DeadLetterService deadLetterService, AuditTrail audit,
-                                  org.springframework.transaction.support.TransactionTemplate tx) {
+                                  org.springframework.transaction.support.TransactionTemplate tx,
+                                  WebhookSendLimiter limiter) {
+        this.limiter = limiter;
         this.tx = tx;
         this.deliveries = deliveries;
         this.props = props;
@@ -111,33 +113,21 @@ public class WebhookDeliveryService {
         if (eventId.startsWith("test-")) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Test events aren't redelivered: send a new one with POST /api/webhook/test");
         }
-        Instant now = clock.instant();
-        if (deliveries.redeliveriesSince(merchantId, now.minus(Duration.ofMinutes(1))) >= props.redeliveriesPerMinute()) {
-            var headers = new HttpHeaders();
-            headers.set(HttpHeaders.RETRY_AFTER, "60");
-            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
-                    "At most " + props.redeliveriesPerMinute() + " redeliveries a minute", null) {
-                @Override
-                public HttpHeaders getHeaders() {
-                    return headers;
-                }
-            };
-        }
         Delivery last = attempts.get(attempts.size() - 1);
         Rebuilt rebuilt = rebuild(merchantId, last);
         if (!rebuilt.event().eventId().equals(eventId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Event " + eventId + " can no longer be rebuilt as it was");
         }
+        limiter.acquire(merchantId); // 429 before anything is sent; taken at once, so parallel requests can't slip past
         String url = sender.resolve(rebuilt.paymentUrl(), merchantId);
         Redelivery result;
         try {
             sender.send(url, rebuilt.event(), Trigger.REDELIVERY);
             result = new Redelivery(true, url, eventId, 200, null, resolveDeadLetter(last, eventId, actor));
         } catch (RestClientResponseException e) {
-            result = new Redelivery(false, url, eventId, e.getStatusCode().value(),
-                    "Your endpoint answered " + e.getStatusCode().value(), null);
+            result = new Redelivery(false, url, eventId, e.getStatusCode().value(), DeliveryErrors.describe(e), null);
         } catch (RuntimeException e) {
-            result = new Redelivery(false, url, eventId, null, e.getMessage(), null);
+            result = new Redelivery(false, url, eventId, null, DeliveryErrors.describe(e), null);
         }
         Redelivery done = result;
         tx.executeWithoutResult(s -> audit.record(AuditEvent.of(actor, AuditAction.WEBHOOK_REDELIVERED).merchant(merchantId)

@@ -34,10 +34,13 @@ public class MerchantWebhookService {
     private final AuditTrail audit;
     private final TransactionTemplate tx;
     private final String appDefaultUrl;
+    private final WebhookSendLimiter limiter;
 
     public MerchantWebhookService(MerchantWebhookStore store, WebhookSecrets secrets, CallbackUrlPolicy policy,
                                   MerchantWebhookSender sender, AuditTrail audit, TransactionTemplate tx,
+                                  WebhookSendLimiter limiter,
                                   @Value("${demo.default-merchant-callback-url}") String appDefaultUrl) {
+        this.limiter = limiter;
         this.store = store;
         this.secrets = secrets;
         this.policy = policy;
@@ -133,6 +136,7 @@ public class MerchantWebhookService {
 
     /** Sends a signed {@code webhook.test} event to the merchant's URL now, once, and says how it went. */
     public TestResult test(String merchantId) {
+        limiter.acquire(merchantId); // 429 before anything is sent
         String url = settings(merchantId).effectiveUrl();
         String eventId = "test-" + UUID.randomUUID();
         var event = new MerchantNotification(eventId, "webhook.test", null, merchantId, null, null, "TEST", null, Instant.now());
@@ -140,9 +144,9 @@ public class MerchantWebhookService {
             sender.send(url, event, WebhookDeliveryLog.Trigger.TEST);
             return new TestResult(true, url, eventId, 200, null);
         } catch (RestClientResponseException e) {
-            return new TestResult(false, url, eventId, e.getStatusCode().value(), "Your endpoint answered " + e.getStatusCode().value());
+            return new TestResult(false, url, eventId, e.getStatusCode().value(), DeliveryErrors.describe(e));
         } catch (RuntimeException e) {
-            return new TestResult(false, url, eventId, null, e.getMessage());
+            return new TestResult(false, url, eventId, null, DeliveryErrors.describe(e));
         }
     }
 }

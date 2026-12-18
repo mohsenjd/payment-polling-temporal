@@ -117,7 +117,8 @@ public class WebhookSecrets {
                 if (decryptFailures != null) {
                     decryptFailures.increment();
                 }
-                throw e;
+                log.error("Can't sign webhooks for {}: {}", merchantId, e.getMessage());
+                throw new CannotSignException(merchantId, e);
             }
             if (!own.isEmpty()) {
                 return own;
@@ -139,6 +140,13 @@ public class WebhookSecrets {
     /** The secret a merchant verifies with: its newest one. */
     public String currentFor(String merchantId) {
         return forMerchant(merchantId).get(0);
+    }
+
+    /** A merchant's own secret can't be decrypted (missing or wrong key). Ours to fix; the merchant sees no details. */
+    public static final class CannotSignException extends IllegalStateException {
+        CannotSignException(String merchantId, RuntimeException cause) {
+            super("Can't sign webhooks for " + merchantId + ": " + cause.getMessage(), cause);
+        }
     }
 
     /** The key ring; null without a database (unit tests). */

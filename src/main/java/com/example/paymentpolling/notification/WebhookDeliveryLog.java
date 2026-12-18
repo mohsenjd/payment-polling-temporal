@@ -86,13 +86,6 @@ public class WebhookDeliveryLog {
                 .query(WebhookDeliveryLog::map).list();
     }
 
-    public int redeliveriesSince(String merchantId, Instant since) {
-        return jdbc.sql("""
-                        select count(*) from webhook_deliveries
-                         where merchant_id = ? and trigger = 'REDELIVERY' and attempted_at >= ?""")
-                .params(merchantId, java.sql.Timestamp.from(since)).query(Integer.class).single();
-    }
-
     /** Deletes attempts older than {@code cutoff}, a batch at a time so no single statement holds locks for long. */
     public int deleteOlderThan(Instant cutoff) {
         int total = 0;

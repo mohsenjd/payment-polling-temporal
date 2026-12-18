@@ -58,7 +58,8 @@ class ConfigRulesTest {
             "demo.settlement.catch-up-days   | 0   | demo.settlement.catch-up-days (0) must be between 1 and 366",
             "demo.settlement.page-size       | 5000 | demo.settlement.page-size (5000) must be between 1 and 1000",
             "demo.webhook-deliveries.retention | 0s | demo.webhook-deliveries.retention (0s) must be greater than 0",
-            "demo.webhook-deliveries.redeliveries-per-minute | 0 | demo.webhook-deliveries.redeliveries-per-minute (0) must be between 1 and 1000",
+            "demo.webhook-deliveries.on-demand-sends-per-minute | 0 | demo.webhook-deliveries.on-demand-sends-per-minute (0) must be between 1 and 600",
+            "demo.webhook-deliveries.on-demand-burst | 0 | demo.webhook-deliveries.on-demand-burst (0) must be between 1 and 100",
     })
     void aSettingThatCantWorkStopsStartup(String property, String value, String message) {
         app.withPropertyValues(property + "=" + value).run(ctx -> {

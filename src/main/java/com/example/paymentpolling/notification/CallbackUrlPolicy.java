@@ -17,10 +17,11 @@ import org.springframework.stereotype.Component;
  * endpoints (server-side request forgery).
  *
  * <p>Checked twice: when the payment is created (fast 400) and again right before each webhook is sent,
- * because a hostname can resolve differently later. Redirects are not followed for POSTs, so a public URL
- * cannot bounce the request inward. One gap remains: the HTTP client resolves the name again after this
- * check, so a DNS server that answers differently within milliseconds (DNS rebinding) is not covered;
- * in production, send webhooks through an egress proxy that enforces the same rules.
+ * because a hostname can resolve differently later. Redirects are not followed, so a public URL cannot bounce
+ * the request inward. The webhook client's resolver applies {@link #isBlocked} again to the addresses it actually
+ * connects to ({@link CheckedDnsResolver}), so a DNS server that answers differently between this check and the
+ * connection (DNS rebinding) gets nowhere. An egress proxy that enforces the same rules is still good defence in
+ * depth in production.
  *
  * <p>The configured default callback URL (the demo's fake merchant on localhost) comes from config,
  * not from callers, and is exempt.
