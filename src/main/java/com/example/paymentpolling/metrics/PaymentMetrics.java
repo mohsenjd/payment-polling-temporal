@@ -79,7 +79,8 @@ public class PaymentMetrics {
         }
         for (NotificationChannel channel : NotificationChannel.values()) {
             registry.counter("dead.letters.recorded", "channel", channel.name());
-            for (String outcome : new String[] {"sent", "failed"}) {
+            for (String outcome : channel == NotificationChannel.MERCHANT_WEBHOOK
+                    ? new String[] {"sent", "failed", "held"} : new String[] {"sent", "failed"}) {
                 registry.counter("notifications.attempts", "channel", channel.name(), "outcome", outcome);
             }
         }
@@ -138,7 +139,10 @@ public class PaymentMetrics {
                 .record(timeToFinal);
     }
 
-    /** One delivery attempt. outcome = sent | failed (a failed attempt is retried until the retry window ends). */
+    /**
+     * One delivery attempt. outcome = sent | failed (a failed attempt is retried until the retry window ends) | held
+     * (a webhook not sent because the merchant's endpoint is paused; sent once it is resumed).
+     */
     public void notificationAttempt(NotificationChannel channel, String outcome) {
         registry.counter("notifications.attempts", "channel", channel.name(), "outcome", outcome).increment();
     }

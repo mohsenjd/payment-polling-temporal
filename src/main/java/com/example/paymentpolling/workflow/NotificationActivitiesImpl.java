@@ -160,6 +160,10 @@ public class NotificationActivitiesImpl implements NotificationActivities {
         try {
             send.run();
             metrics.notificationAttempt(channel, "sent");
+        } catch (com.example.paymentpolling.notification.WebhookPausedException held) {
+            // The merchant's endpoint is paused: the webhook is held and sent once it is resumed. Done, not failed.
+            metrics.notificationAttempt(channel, "held");
+            log.info(held.getMessage());
         } catch (RuntimeException e) {
             metrics.notificationAttempt(channel, "failed");
             throw e; // retried by Temporal until the retry window ends, then dead-lettered

@@ -168,6 +168,20 @@ groups:
             Put that key back into demo.merchant.secret-encryption-keys and restart, then POST
             /api/admin/webhook-secrets/re-encrypt before removing it again.
 
+      - alert: WebhookEndpointsPaused
+        # A merchant's endpoint failed for days and was paused: its automatic webhooks are held. The merchant was
+        # emailed (if it set a contact), but it may not have noticed; someone should talk to them.
+        expr: max(webhook_endpoints_paused) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          panel: "40"            # Grafana panel the alert email links to
+          summary: "{{ $value }} merchant webhook endpoint(s) paused"
+          description: >-
+            Their webhooks are held, not sent. GET /api/admin/webhook-health?state=PAUSED lists them with their last
+            error and contact. Once the merchant's endpoint works, a test webhook resumes it (or POST
+            /api/admin/webhook-health/{merchantId}/resume), and the held webhooks are sent.
+
       - alert: ProviderErrorRateHigh
         # Provider calls are those to .../payments... and .../refunds...; the regex must match the whole uri label
         # (it includes the base path). With a real provider, filtering on client_name="<provider host>" is simpler.

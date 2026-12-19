@@ -14,10 +14,28 @@ public class MerchantWebhookController {
 
     private final MerchantWebhookService service;
     private final WebhookDeliveryService deliveries;
+    private final WebhookHealthService health;
 
-    public MerchantWebhookController(MerchantWebhookService service, WebhookDeliveryService deliveries) {
+    public MerchantWebhookController(MerchantWebhookService service, WebhookDeliveryService deliveries,
+                                     WebhookHealthService health) {
         this.service = service;
         this.deliveries = deliveries;
+        this.health = health;
+    }
+
+    public record ContactRequest(String email) {
+    }
+
+    /** How your endpoint is doing: HEALTHY, FAILING (and when it would be paused) or PAUSED (and how much is held). */
+    @GetMapping("/health")
+    public WebhookHealthService.Status health(Authentication merchant) {
+        return health.status(merchant.getName());
+    }
+
+    /** Where we write when your endpoint keeps failing or is paused; {@code {"email": null}}: nobody. */
+    @PutMapping("/contact")
+    public WebhookHealthService.Status contact(@RequestBody(required = false) ContactRequest body, Authentication merchant) {
+        return health.setContact(merchant.getName(), body == null ? null : body.email(), Actor.of(merchant));
     }
 
     @GetMapping

@@ -15,6 +15,10 @@ import org.springframework.web.client.RestClientResponseException;
 public final class DeliveryErrors {
 
     public static final String NOT_ALLOWED = "Your callback URL may not be called: it must be a public http(s) address";
+    public static final String HELD = "Not sent: your endpoint is paused after failing for days. A successful test"
+            + " webhook (POST /api/webhook/test) resumes it, and what was held is then sent";
+    public static final String SUPERSEDED = "Not sent: what this event said has changed since it was held; the newer"
+            + " event is sent instead";
     public static final String CANT_SIGN = "We could not sign this webhook; the problem is on our side and has been reported";
 
     private DeliveryErrors() {

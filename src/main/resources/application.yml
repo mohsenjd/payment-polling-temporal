@@ -60,6 +60,13 @@ demo:
     cleanup-interval: 1h
     on-demand-sends-per-minute: 6  # test webhooks + redeliveries a merchant may ask for (we POST to its URL), on average
     on-demand-burst: 5             # and at once; over it: 429 + Retry-After
+  webhook-health:              # a merchant endpoint that keeps failing: warned by email (PUT /api/webhook/contact), then paused
+    warn-after: 1h               # failing this long (since it last accepted a webhook): first warning
+    second-warning-after: 24h
+    pause-after: 72h             # automatic webhooks are then held, and sent once a test webhook succeeds again
+    min-failures: 5              # failed attempts needed first
+    check-interval: 1m           # how often endpoints are checked and held webhooks of resumed ones sent
+    catch-up-batch: 50           # held webhooks sent per merchant per check, oldest first
   email:
     mode: log                  # log | smtp
     from: payments@example.com

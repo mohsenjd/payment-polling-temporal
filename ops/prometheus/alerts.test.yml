@@ -429,3 +429,24 @@ tests:
       - eval_time: 25m
         alertname: WebhookSecretsUnreadable
         exp_alerts: []
+
+  - name: a paused merchant endpoint warns the team, and clears when resumed
+    interval: 1m
+    input_series:
+      - series: 'webhook_endpoints_paused{application="payment-polling-temporal"}'
+        values: '0 0 1 1 1 1 1 1 1 1 0 0 0'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WebhookEndpointsPaused
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: WebhookEndpointsPaused
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              panel: "40"
+              summary: "1 merchant webhook endpoint(s) paused"
+              description: "Their webhooks are held, not sent. GET /api/admin/webhook-health?state=PAUSED lists them with their last error and contact. Once the merchant's endpoint works, a test webhook resumes it (or POST /api/admin/webhook-health/{merchantId}/resume), and the held webhooks are sent."
+      - eval_time: 11m
+        alertname: WebhookEndpointsPaused
+        exp_alerts: []

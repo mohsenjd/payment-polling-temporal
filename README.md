@@ -261,7 +261,8 @@ scrapes them every 5 s:
 | `ops_login_failed_total{username}`, `ops_login_throttled_total` | Wrong ops or metrics passwords (`other`: a username that isn't a configured account), and Basic requests refused because their address sent too many |
 | `api_auth_failed_total{reason}`, `api_auth_throttled_total` | Payment API requests with no key (`missing`) or an unknown or revoked one (`unknown_key`), and those refused because their address failed too often |
 | `refunds_requested_total`, `refunds_finalized_total{status}`, `refund_time_to_final_seconds`, `refunds_pending`, `refunds_pending_oldest_age_seconds` | Refunds asked for, how they ended and how long they took; whether one is stuck |
-| `notifications_attempts_total{channel,outcome}` | Email and webhook delivery attempts, including failed ones that will be retried |
+| `notifications_attempts_total{channel,outcome}` | Email and webhook delivery attempts, including failed ones that will be retried, and webhooks `held` because the merchant's endpoint is paused |
+| `webhook_endpoints_failing`, `webhook_endpoints_paused` | Merchants whose webhook endpoint has failed since it last accepted one, and those [paused](#webhook-endpoint-health) |
 | `dead_letters_open{channel}`, `dead_letters_recorded_total`, `dead_letters_replays_total{outcome}` | Notifications that gave up, and what happened to them |
 | `psp_sync_pages_total`, `psp_sync_changes_total`, `psp_sync_signalled_total` | Bulk-mode feed activity |
 | `settlement_discrepancies_found_total{kind}`, `settlement_discrepancies_open`, `settlement_reconciled_through_seconds` | Settlement report: disagreements found (once each), those waiting for a person, and the end of the latest reconciled day (NaN until the first) |
@@ -289,6 +290,7 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `RefundTakingLong` | the oldest pending refund is older than 30 min (refunds have no deadline; set this to your provider's) |
 | `SettlementDiscrepancies` | a settlement discrepancy has been open for 5 min |
 | `SettlementNotReconciled` | yesterday's settlement report still isn't reconciled 6 h into today (the latest reconciled day ended over 30 h ago) |
+| `WebhookEndpointsPaused` | a merchant's webhook endpoint has been [paused](#webhook-endpoint-health) for 5 min: its webhooks are held |
 | `WebhookSecretsUnreadable` (critical) | a merchant's webhook secret is encrypted with a key that isn't configured, or failed to decrypt while signing, for 2 min ([rotation](#rotating-the-encryption-key)) |
 
 ### Routing alerts
@@ -301,7 +303,7 @@ exact message on-call would get:
 |---|---|---|
 | Receiver | `page` (production: PagerDuty or Opsgenie) | `team` (production: a Slack channel) |
 | Repeated while firing | every hour | every 12 hours |
-| Alerts | `PaymentAppDown`, `PaymentTrackingStuck`, `PaymentNeedsReconciliation`, `WebhookSecretsUnreadable` | the other ten |
+| Alerts | `PaymentAppDown`, `PaymentTrackingStuck`, `PaymentNeedsReconciliation`, `WebhookSecretsUnreadable` | the other eleven |
 
 - **One message per alert**, listing every instance (each merchant, each channel), sent 10 s after the first one
   fires so related ones arrive together, and a "RESOLVED" message when it clears.
@@ -383,6 +385,12 @@ with what each side says; resolve each once you know which is right.
 #### SettlementNotReconciled
 Yesterday's report still isn't reconciled 6 hours into today: the report is late or the run failed. Check the
 provider, then run it again with `POST /api/admin/settlements/{date}/run`.
+
+#### WebhookEndpointsPaused
+A merchant's webhook endpoint failed for 3 days and was [paused](#webhook-endpoint-health): its webhooks are held, not
+sent. `GET /api/admin/webhook-health?state=PAUSED` lists who, with the last error and contact address. The merchant
+was emailed if it set a contact; tell them anyway. Once their endpoint works, a test webhook from them resumes it (or
+`POST /api/admin/webhook-health/{merchantId}/resume`), and the held webhooks go out at the next check.
 
 ### Dashboard
 
@@ -688,7 +696,7 @@ Each merchant manages its own webhook URL and signing secrets with its API key, 
 
 ```bash
 K='Authorization: Bearer demo-key-m_123'
-curl -s -H "$K" localhost:8080/api/webhook                                   # URL, where secrets come from, active secrets (ids only)
+curl -s -H "$K" localhost:8080/api/webhook                                   # URL, where secrets come from, active secrets (ids only), endpoint health
 curl -s -H "$K" -X PUT localhost:8080/api/webhook -H 'Content-Type: application/json' -d '{"url":"https://shop.example/webhooks"}'
 curl -s -H "$K" -X POST localhost:8080/api/webhook/secrets                   # 201 {"id","secret":"whsec_…"}: shown once
 curl -s -H "$K" -X DELETE localhost:8080/api/webhook/secrets/<old id>        # 204, once you verify with the new one
@@ -775,6 +783,44 @@ curl -s -H "$K" -X POST localhost:8080/api/webhook/deliveries/<eventId>/redelive
   every `cleanup-interval` (1 h).
 - **Ops** see the same log for any merchant: `GET /api/admin/webhook-deliveries/{merchantId}` (same filters) and
   `/api/admin/webhook-deliveries/{merchantId}/{eventId}`.
+
+## Webhook endpoint health
+
+A merchant whose endpoint stops working used to find out only from missing orders: every webhook retried for a day,
+then became a dead letter that only ops saw. Now the app tracks each merchant's endpoint, warns the merchant, and
+pauses it if it stays broken.
+
+```bash
+K='Authorization: Bearer demo-key-m_123'
+curl -s -H "$K" -X PUT localhost:8080/api/webhook/contact -H 'Content-Type: application/json' \
+     -d '{"email":"tech@shop.example"}'                         # where warnings go; {"email": null}: nobody
+curl -s -H "$K" localhost:8080/api/webhook/health                # HEALTHY | FAILING (pausesAt) | PAUSED (heldWebhooks)
+curl -s -u ops:ops-change-me 'localhost:8080/api/admin/webhook-health?state=PAUSED'
+```
+
+| Failing for | What happens |
+|---|---|
+| 1 h | Email: "Webhooks to your endpoint are failing", with the last error and when it would be paused |
+| 24 h | Email: "… are still failing" |
+| 72 h | Paused, with an email saying so. Automatic webhooks are held: recorded in the delivery log as `held`, not sent, retried or dead-lettered |
+
+- **"Failing"** is measured from the first failure since the endpoint last accepted a webhook, and needs at least
+  5 failed attempts, so one failure followed by silence doesn't count. Any success starts over. Times and counts are
+  `demo.webhook-health.*`.
+- **The endpoint** is the merchant's URL as it is now (its own, else the app default). Payments created with their
+  own callback URL don't count towards it and are never held.
+- **Resuming**: a test webhook (`POST /api/webhook/test`) or a redelivery that the endpoint accepts, a new callback
+  URL, or ops (`POST /api/admin/webhook-health/{merchantId}/resume`). Ops can also pause one by hand (`…/pause`,
+  e.g. the merchant asked). Pauses and resumes are audited, by `system` when the app did it, and the merchant sees
+  them in its own trail.
+- **Catch-up**: once resumed, the held webhooks are sent at the next check (every minute), oldest first, 50 per
+  merchant per check, as they would be built now (trigger `CATCH_UP`). If one fails, catch-up stops until the endpoint
+  accepts a webhook again. A held event whose content has changed since (an expired payment accepted later) is marked
+  superseded: the newer event has its own delivery. Held webhooks are kept as long as the delivery log (30 days).
+- **Several app instances** check at the same time safely: each merchant's row is locked while it is checked, so a
+  warning is sent once. Catch-up may send an event twice if two instances catch up at the same moment; the merchant
+  de-duplicates on the event id, as for any webhook.
+- No contact address: no emails, but the status, the pause and the `WebhookEndpointsPaused` alert still happen.
 
 ## Merchant statements
 
@@ -908,6 +954,11 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   recorded as `REPLAY`, and a merchant redelivery arrives and resolves the dead letter; audit. Paging, filters,
   another merchant's events, test events, the shared test/redelivery budget (`429`), the ops view, who may call, retention and
   cleanup.
+- `WebhookHealthIntegrationTest`: with the fake merchant down, two failed test webhooks make it FAILING; on a clock
+  the test moves, nothing before 1 h, the first warning once, the second at 24 h, paused at 72 h with an email; a
+  payment's webhook is then held (no retries, no dead letter); a successful test webhook resumes it and the next check
+  sends the held webhook once (`CATCH_UP`); paused and resumed by `system` in the merchant's trail. Ops pause and
+  resume (`409` twice, `404` unknown merchant), the list and who may call it, and a new URL ending a pause.
 - `MerchantWebhookIntegrationTest`: a test event before and after; a new secret is shown once, stored encrypted and
   signs the next payment's webhook (verified by the fake merchant); rotation signs with both, retiring the old one
   works, the last one and a fourth one are `409`, another merchant's is `404`; URL checks, a test that can't be
@@ -977,6 +1028,7 @@ wait (2s): Temporal refuses a retry policy whose cap is below its first interval
 | `demo.polling.bulk.page-size`, `demo.settlement.page-size` | 1 to 1000; `demo.settlement.catch-up-days` 1 to 366 |
 | `demo.merchant.secret-encryption-key(s)`, `secret-encryption-key-id` | each key 32 bytes of base64, ids 1-32 of `A-Z a-z 0-9 - _`; the current id is one of them; more than one key needs the id ([rotation](#rotating-the-encryption-key)) |
 | `demo.webhook-deliveries.*` | retention and cleanup interval above 0; `on-demand-sends-per-minute` 1 to 600, `on-demand-burst` 1 to 100 |
+| `demo.webhook-health.*` | `warn-after` and `check-interval` above 0, then `second-warning-after` longer than `warn-after`, `pause-after` longer than that; `min-failures` and `catch-up-batch` 1 to 1000 |
 | HTTP connect + read timeout (3 s + 10 s, in `CallTimeouts`) | below the activity timeout (15 s), so the client gives up first and the activity retries cleanly |
 
 The rules live in the settings' own records (`config/*Properties`), so they hold wherever the settings are bound;

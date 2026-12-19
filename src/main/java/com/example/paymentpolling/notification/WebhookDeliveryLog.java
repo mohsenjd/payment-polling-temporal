@@ -22,12 +22,14 @@ public class WebhookDeliveryLog {
         /** {@code POST /api/webhook/test}. */
         TEST,
         /** {@code POST /api/webhook/deliveries/{eventId}/redeliver}. */
-        REDELIVERY
+        REDELIVERY,
+        /** A webhook held while the endpoint was paused, sent after it was resumed. */
+        CATCH_UP
     }
 
     public record Delivery(long id, String eventId, String eventType, UUID paymentId, UUID refundId, UUID chargebackId,
                            String url, Trigger trigger, Integer attempt, boolean delivered, Integer httpStatus,
-                           String error, int durationMs, Instant attemptedAt) {
+                           String error, int durationMs, Instant attemptedAt, boolean held) {
     }
 
     /** Filters for {@link #list}; null means any. */
@@ -43,12 +45,20 @@ public class WebhookDeliveryLog {
     public void record(String merchantId, String eventId, String eventType, UUID paymentId, UUID refundId,
                        UUID chargebackId, String url, Trigger trigger, Integer attempt, boolean delivered,
                        Integer httpStatus, String error, int durationMs) {
+        record(merchantId, eventId, eventType, paymentId, refundId, chargebackId, url, trigger, attempt, delivered,
+                httpStatus, error, durationMs, false);
+    }
+
+    /** @param held not sent: the endpoint was paused (see V17) */
+    public void record(String merchantId, String eventId, String eventType, UUID paymentId, UUID refundId,
+                       UUID chargebackId, String url, Trigger trigger, Integer attempt, boolean delivered,
+                       Integer httpStatus, String error, int durationMs, boolean held) {
         jdbc.sql("""
                         insert into webhook_deliveries (merchant_id, event_id, event_type, payment_id, refund_id,
-                            chargeback_id, url, trigger, attempt, delivered, http_status, error, duration_ms)
-                        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+                            chargeback_id, url, trigger, attempt, delivered, http_status, error, duration_ms, held)
+                        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
                 .params(merchantId, eventId, eventType, paymentId, refundId, chargebackId, truncate(url, 2048),
-                        trigger.name(), attempt, delivered, httpStatus, truncate(error, 500), durationMs)
+                        trigger.name(), attempt, delivered, httpStatus, truncate(error, 500), durationMs, held)
                 .update();
     }
 
@@ -105,7 +115,8 @@ public class WebhookDeliveryLog {
                 rs.getObject("payment_id", UUID.class), rs.getObject("refund_id", UUID.class),
                 rs.getObject("chargeback_id", UUID.class), rs.getString("url"), Trigger.valueOf(rs.getString("trigger")),
                 (Integer) rs.getObject("attempt"), rs.getBoolean("delivered"), (Integer) rs.getObject("http_status"),
-                rs.getString("error"), rs.getInt("duration_ms"), rs.getTimestamp("attempted_at").toInstant());
+                rs.getString("error"), rs.getInt("duration_ms"), rs.getTimestamp("attempted_at").toInstant(),
+                rs.getBoolean("held"));
     }
 
     private static String truncate(String s, int max) {

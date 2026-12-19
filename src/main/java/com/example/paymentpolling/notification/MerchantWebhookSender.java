@@ -31,6 +31,8 @@ public class MerchantWebhookSender {
     private final MerchantWebhookStore store;
     private final String appDefaultUrl;
     private final WebhookDeliveryLog deliveries;
+    private WebhookHealthStore health;
+    private org.springframework.context.ApplicationEventPublisher events;
 
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(MerchantWebhookSender.class);
 
@@ -39,6 +41,13 @@ public class MerchantWebhookSender {
                                  WebhookSecrets secrets, MerchantWebhookStore store, WebhookDeliveryLog deliveries,
                                  @org.springframework.beans.factory.annotation.Value("${demo.default-merchant-callback-url}") String appDefaultUrl) {
         this(builder, json, policy, secrets, store, deliveries, appDefaultUrl, java.net.InetAddress::getAllByName);
+    }
+
+    /** Endpoint health (V17): attempts to the merchant's endpoint update it, and a paused endpoint holds automatic webhooks. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void health(WebhookHealthStore health, org.springframework.context.ApplicationEventPublisher events) {
+        this.health = health;
+        this.events = events;
     }
 
     MerchantWebhookSender(RestClient.Builder builder, ObjectMapper json, CallbackUrlPolicy policy,
@@ -108,7 +117,19 @@ public class MerchantWebhookSender {
                 // e.g. a unit test: AUTOMATIC without an attempt number
             }
         }
-        url = resolve(url, event.merchantId());
+        boolean toEndpoint; // a payment's own URL is not "the endpoint", unless it is the same URL
+        if (url == null) {
+            url = resolve(null, event.merchantId());
+            toEndpoint = true;
+        } else {
+            toEndpoint = health != null && url.equals(resolve(null, event.merchantId()));
+        }
+        if (trigger == WebhookDeliveryLog.Trigger.AUTOMATIC && toEndpoint && health != null
+                && health.paused(event.merchantId())) {
+            // Held, not sent: the notification is done (no retries, no dead letter); sent once the endpoint is resumed.
+            record(url, event, trigger, attempt, false, null, DeliveryErrors.HELD, 0, true);
+            throw new WebhookPausedException(event.merchantId(), event.eventId());
+        }
         long start = System.nanoTime();
         Integer status = null;
         String error = null;
@@ -123,7 +144,26 @@ public class MerchantWebhookSender {
             throw e;
         } finally {
             record(url, event, trigger, attempt, error == null, status, error,
-                    (int) Duration.ofNanos(System.nanoTime() - start).toMillis());
+                    (int) Duration.ofNanos(System.nanoTime() - start).toMillis(), false);
+            if (toEndpoint) {
+                updateHealth(event.merchantId(), error, trigger);
+            }
+        }
+    }
+
+    private void updateHealth(String merchantId, String error, WebhookDeliveryLog.Trigger trigger) {
+        if (health == null) {
+            return;
+        }
+        try {
+            if (error != null) {
+                health.failed(merchantId, error);
+            } else if (health.succeeded(merchantId)) {
+                events.publishEvent(new WebhookEndpointRecovered(merchantId, trigger));
+            }
+        } catch (RuntimeException e) {
+            // Never fail (or retry) a delivery because its health couldn't be updated.
+            log.warn("Could not update webhook endpoint health of {}: {}", merchantId, e.toString());
         }
     }
 
@@ -133,13 +173,13 @@ public class MerchantWebhookSender {
     }
 
     private void record(String url, MerchantNotification event, WebhookDeliveryLog.Trigger trigger, Integer attempt,
-                        boolean delivered, Integer status, String error, int millis) {
+                        boolean delivered, Integer status, String error, int millis, boolean held) {
         if (deliveries == null) {
             return;
         }
         try {
             deliveries.record(event.merchantId(), event.eventId(), event.type(), event.paymentId(), event.refundId(),
-                    event.chargebackId(), url, trigger, attempt, delivered, status, error, millis);
+                    event.chargebackId(), url, trigger, attempt, delivered, status, error, millis, held);
         } catch (RuntimeException e) {
             // Never fail (or retry) a delivery because its log entry couldn't be written.
             log.warn("Could not record webhook delivery of {}: {}", event.eventId(), e.toString());

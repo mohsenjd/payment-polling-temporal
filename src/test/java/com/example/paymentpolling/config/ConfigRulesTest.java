@@ -21,7 +21,7 @@ class ConfigRulesTest {
 
     @Configuration
     @EnableConfigurationProperties({NotificationProperties.class, PollingProperties.class, ReconciliationProperties.class,
-            SettlementProperties.class, WebhookDeliveryProperties.class})
+            SettlementProperties.class, WebhookDeliveryProperties.class, WebhookHealthProperties.class})
     static class Props {
     }
 
@@ -60,6 +60,10 @@ class ConfigRulesTest {
             "demo.webhook-deliveries.retention | 0s | demo.webhook-deliveries.retention (0s) must be greater than 0",
             "demo.webhook-deliveries.on-demand-sends-per-minute | 0 | demo.webhook-deliveries.on-demand-sends-per-minute (0) must be between 1 and 600",
             "demo.webhook-deliveries.on-demand-burst | 0 | demo.webhook-deliveries.on-demand-burst (0) must be between 1 and 100",
+            "demo.webhook-health.warn-after | 0s | demo.webhook-health.warn-after (0s) must be greater than 0",
+            "demo.webhook-health.second-warning-after | 30m | demo.webhook-health.second-warning-after (30m) must be longer than demo.webhook-health.warn-after (1h)",
+            "demo.webhook-health.pause-after | 12h | demo.webhook-health.pause-after (12h) must be longer than demo.webhook-health.second-warning-after (24h)",
+            "demo.webhook-health.min-failures | 0 | demo.webhook-health.min-failures (0) must be between 1 and 1000",
     })
     void aSettingThatCantWorkStopsStartup(String property, String value, String message) {
         app.withPropertyValues(property + "=" + value).run(ctx -> {

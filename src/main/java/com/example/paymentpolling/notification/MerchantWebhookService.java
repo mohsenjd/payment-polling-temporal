@@ -35,6 +35,13 @@ public class MerchantWebhookService {
     private final TransactionTemplate tx;
     private final String appDefaultUrl;
     private final WebhookSendLimiter limiter;
+    private WebhookHealthService health;
+
+    /** Set after construction: the health service needs the sender this service also uses. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void health(@org.springframework.context.annotation.Lazy WebhookHealthService health) {
+        this.health = health;
+    }
 
     public MerchantWebhookService(MerchantWebhookStore store, WebhookSecrets secrets, CallbackUrlPolicy policy,
                                   MerchantWebhookSender sender, AuditTrail audit, TransactionTemplate tx,
@@ -57,7 +64,8 @@ public class MerchantWebhookService {
      * {@code url}: the merchant's own (null: none set, the app default is used). {@code secretsSource}: DATABASE (its
      * own), CONFIGURATION or DEFAULT. {@code secrets}: its own active ones, newest first, never their values.
      */
-    public record Settings(String url, String effectiveUrl, String secretsSource, List<SecretInfo> secrets) {
+    public record Settings(String url, String effectiveUrl, String secretsSource, List<SecretInfo> secrets,
+                           WebhookHealthService.Status health) {
     }
 
     public record NewSecret(UUID id, String secret, Instant createdAt) {
@@ -70,7 +78,8 @@ public class MerchantWebhookService {
         String own = store.url(merchantId).orElse(null);
         List<MerchantWebhookStore.StoredSecret> active = store.active(merchantId);
         return new Settings(own, own == null ? appDefaultUrl : own, secrets.source(merchantId),
-                active.stream().map(s -> new SecretInfo(s.id(), s.createdAt())).toList());
+                active.stream().map(s -> new SecretInfo(s.id(), s.createdAt())).toList(),
+                health == null ? null : health.status(merchantId));
     }
 
     /** {@code url} null or blank: back to the app default. 400 for a URL we won't call. */
@@ -88,11 +97,15 @@ public class MerchantWebhookService {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "url: host " + e.getMessage() + " does not resolve");
             }
         }
+        String before = store.url(merchantId).orElse(null);
         tx.executeWithoutResult(s -> {
             store.setUrl(merchantId, value);
             audit.record(AuditEvent.of(actor, AuditAction.WEBHOOK_URL_CHANGED).merchant(merchantId)
                     .detail("url", value == null ? "(app default)" : value));
         });
+        if (health != null && !java.util.Objects.equals(before, value)) {
+            health.endpointChanged(merchantId); // a new endpoint: its health starts over, and a pause ends
+        }
         return settings(merchantId);
     }
 

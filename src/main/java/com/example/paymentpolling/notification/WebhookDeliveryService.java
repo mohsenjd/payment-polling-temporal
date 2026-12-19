@@ -137,38 +137,71 @@ public class WebhookDeliveryService {
         return result;
     }
 
+    /**
+     * Sends a webhook held while the endpoint was paused (see {@link WebhookHealthService}), as it would be built
+     * now. If what it said has changed (e.g. an expired payment accepted since), it is marked superseded instead: the
+     * newer event has its own delivery.
+     *
+     * @return whether the endpoint accepted it (superseded counts as done)
+     */
+    public boolean catchUp(String merchantId, WebhookHealthStore.Held held) {
+        Rebuilt rebuilt;
+        try {
+            rebuilt = rebuild(merchantId, held.eventId(), held.paymentId(), held.refundId(), held.chargebackId());
+        } catch (ResponseStatusException gone) {
+            rebuilt = null;
+        }
+        String url = sender.resolve(rebuilt == null ? null : rebuilt.paymentUrl(), merchantId);
+        if (rebuilt == null || !rebuilt.event().eventId().equals(held.eventId())) {
+            deliveries.record(merchantId, held.eventId(), rebuilt == null ? "unknown" : rebuilt.event().type(),
+                    held.paymentId(), held.refundId(), held.chargebackId(), url, Trigger.CATCH_UP, null, false, null,
+                    DeliveryErrors.SUPERSEDED, 0);
+            return true;
+        }
+        try {
+            sender.send(url, rebuilt.event(), Trigger.CATCH_UP);
+            return true;
+        } catch (RuntimeException e) {
+            return false; // recorded by the sender, and the endpoint is failing again: catch-up stops until it recovers
+        }
+    }
+
     private record Rebuilt(MerchantNotification event, String paymentUrl) {
     }
 
     private Rebuilt rebuild(String merchantId, Delivery d) {
+        return rebuild(merchantId, d.eventId(), d.paymentId(), d.refundId(), d.chargebackId());
+    }
+
+    private Rebuilt rebuild(String merchantId, String eventId, UUID paymentId, UUID refundId, UUID chargebackId) {
         MerchantNotification event;
         Payment p;
-        if (d.chargebackId() != null) {
-            var c = chargebacks.find(d.chargebackId()).orElseThrow(() -> gone(d));
-            p = payment(c.paymentId(), d);
+        if (chargebackId != null) {
+            var c = chargebacks.find(chargebackId).orElseThrow(() -> gone(eventId));
+            p = payment(c.paymentId(), eventId);
             event = MerchantEvents.chargeback(c, p);
-        } else if (d.refundId() != null) {
-            var r = refunds.findById(d.refundId()).orElseThrow(() -> gone(d));
-            p = payment(r.getPaymentId(), d);
+        } else if (refundId != null) {
+            var r = refunds.findById(refundId).orElseThrow(() -> gone(eventId));
+            p = payment(r.getPaymentId(), eventId);
             event = MerchantEvents.refund(r, p);
-        } else if (d.paymentId() != null) {
-            p = payment(d.paymentId(), d);
+        } else if (paymentId != null) {
+            p = payment(paymentId, eventId);
             event = MerchantEvents.payment(p);
         } else {
-            throw gone(d);
+            throw gone(eventId);
         }
         if (!p.getMerchantId().equals(merchantId)) {
-            throw gone(d); // can't happen (deliveries are per merchant), but never send one merchant's data to another
+            throw gone(eventId); // can't happen (deliveries are per merchant), but never send one merchant's data to another
         }
         return new Rebuilt(event, p.getMerchantCallbackUrl());
     }
 
-    private Payment payment(UUID id, Delivery d) {
-        return payments.findById(id).orElseThrow(() -> gone(d));
+    private Payment payment(UUID id, String eventId) {
+        return payments.findById(id).orElseThrow(() -> gone(eventId));
     }
 
-    private static ResponseStatusException gone(Delivery d) {
-        return new ResponseStatusException(HttpStatus.CONFLICT, "Event " + d.eventId() + " can't be rebuilt");
+    private static ResponseStatusException gone(String eventId) {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "Event " + eventId + " can't be rebuilt");
     }
 
     private UUID resolveDeadLetter(Delivery d, String eventId, Actor actor) {
