@@ -49,3 +49,17 @@ jobs:
           docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus \
             --entrypoint /bin/sh prom/prometheus:v3.15.1 -c \
             'promtool check config prometheus.yml && promtool test rules alerts.test.yml'
+      # Same Alertmanager image as docker-compose.yml: the config loads, and alerts reach the right people.
+      - name: amtool check-config, then test routing
+        run: |
+          am() { docker run --rm -v "$PWD/ops/alertmanager:/etc/alertmanager:ro" --entrypoint /bin/amtool \
+                   prom/alertmanager:v0.31.0 "$@"; }
+          am check-config /etc/alertmanager/alertmanager.yml
+          route() { am config routes test --config.file=/etc/alertmanager/alertmanager.yml --verify.receivers="$@"; }
+          route page severity=critical alertname=PaymentAppDown
+          route team severity=warning alertname=ProviderSlow
+          route team alertname=SomethingWithoutSeverity
+          # Every alert rule is critical or warning, so it lands on one of the two above.
+          if grep -E 'severity:' ops/prometheus/alerts.yml | grep -vE 'severity: (critical|warning) '; then
+            echo "::error::every alert needs severity critical or warning"; exit 1
+          fi

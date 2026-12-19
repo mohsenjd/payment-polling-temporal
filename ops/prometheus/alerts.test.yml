@@ -20,6 +20,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: critical, job: payment-polling, instance: "app:8080" }
             exp_annotations:
+              panel: "2"
               summary: payment-polling is not being scraped
               description: No workers are polling the provider or sending notifications.
 
@@ -36,6 +37,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, channel: MERCHANT_WEBHOOK }
             exp_annotations:
+              panel: "19"
               summary: 2 MERCHANT_WEBHOOK notification(s) gave up
               description: >-
                 Retries are exhausted. List: GET /api/admin/dead-letters?status=OPEN.
@@ -56,6 +58,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: critical }
             exp_annotations:
+              panel: "12"
               summary: Oldest pending payment is 22m 0s old
               description: "Workflows are not finalizing payments: check Temporal, workers and PendingPaymentStarter logs."
 
@@ -107,6 +110,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, uri: "/fake-psp/payments/{reference}" }
             exp_annotations:
+              panel: "15"
               summary: "Provider /fake-psp/payments/{reference} is slow: p95 9.5s"
               description: >-
                 Calls give up after 13 s and the activities after 15 s, so a few more seconds turn into timeouts and retries.
@@ -130,6 +134,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, merchant: m_loop }
             exp_annotations:
+              panel: "33"
               summary: Merchant m_loop is over its rate limit (30 refused requests/min)
               description: >-
                 Their requests get 429. Check their integration for a retry loop that ignores Retry-After; if the traffic
@@ -151,6 +156,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning }
             exp_annotations:
+              panel: "34"
               summary: 45 failed authentications/min on the payment API
               description: >-
                 Mostly unknown_key: a merchant may still be sending a revoked key (compare the keys' last use in
@@ -187,6 +193,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning }
             exp_annotations:
+              panel: "35"
               summary: 5 wrong ops passwords/min
               description: >-
                 Each address gets 429 after 10 wrong passwords, then one try every 6 s, so this is someone keeping at it, or
@@ -220,6 +227,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning }
             exp_annotations:
+              panel: "29"
               summary: Oldest pending refund is 37m 0s old
               description: >-
                 The customer is still waiting for their money. Look the refund up in the Temporal UI (refund-<id>):
@@ -241,6 +249,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, status: EXPIRED }
             exp_annotations:
+              panel: "21"
               summary: Payments expired without a final provider status
               description: >-
                 Outcome unknown at expiry. Each gets a reconciliation workflow (reconcile-<paymentId>) that keeps
@@ -260,6 +269,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: critical }
             exp_annotations:
+              panel: "22"
               summary: 1 expired payment(s) need a reconciliation decision
               description: >-
                 The provider settled a payment after we expired it (money moved, customer was told we could not
@@ -282,6 +292,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning }
             exp_annotations:
+              panel: "37"
               summary: 2 settlement discrepancy(ies) need a person
               description: >-
                 The provider's daily settlement report disagrees with our records: money moved that we recorded as
@@ -305,6 +316,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning }
             exp_annotations:
+              panel: "39"
               summary: Yesterday's settlement report isn't reconciled
               description: >-
                 The latest reconciled day ended 1d 7h 0m 0s ago. The provider's report may be late, or
@@ -339,6 +351,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning }
             exp_annotations:
+              panel: "14"
               summary: 40% of provider calls are failing
               description: "Activities retry, but sustained errors delay payment results and eat into the rate limit."
 
@@ -375,6 +388,7 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning }
             exp_annotations:
+              panel: "14"
               summary: 40% of provider calls are failing
               description: "Activities retry, but sustained errors delay payment results and eat into the rate limit."
 

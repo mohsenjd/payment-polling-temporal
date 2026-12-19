@@ -6,6 +6,7 @@ groups:
         for: 1m
         labels: { severity: critical }
         annotations:
+          panel: "2"            # Grafana panel the alert email links to
           summary: "payment-polling is not being scraped"
           description: "No workers are polling the provider or sending notifications."
 
@@ -14,6 +15,7 @@ groups:
         for: 1m
         labels: { severity: warning }
         annotations:
+          panel: "19"            # Grafana panel the alert email links to
           summary: "{{ $value }} {{ $labels.channel }} notification(s) gave up"
           description: >-
             Retries are exhausted. List: GET /api/admin/dead-letters?status=OPEN.
@@ -26,6 +28,7 @@ groups:
         for: 5m
         labels: { severity: critical }
         annotations:
+          panel: "12"            # Grafana panel the alert email links to
           summary: "Oldest pending payment is {{ $value | humanizeDuration }} old"
           description: "Workflows are not finalizing payments: check Temporal, workers and PendingPaymentStarter logs."
 
@@ -37,6 +40,7 @@ groups:
         for: 10m
         labels: { severity: warning }
         annotations:
+          panel: "15"            # Grafana panel the alert email links to
           summary: "Provider {{ $labels.uri }} is slow: p95 {{ $value | humanizeDuration }}"
           description: >-
             Calls give up after 13 s and the activities after 15 s, so a few more seconds turn into timeouts and retries.
@@ -49,6 +53,7 @@ groups:
         for: 10m
         labels: { severity: warning }
         annotations:
+          panel: "33"            # Grafana panel the alert email links to
           summary: "Merchant {{ $labels.merchant }} is over its rate limit ({{ $value | humanize }} refused requests/min)"
           description: >-
             Their requests get 429. Check their integration for a retry loop that ignores Retry-After; if the traffic
@@ -62,6 +67,7 @@ groups:
         for: 10m
         labels: { severity: warning }
         annotations:
+          panel: "34"            # Grafana panel the alert email links to
           summary: "{{ $value | humanize }} failed authentications/min on the payment API"
           description: >-
             Mostly unknown_key: a merchant may still be sending a revoked key (compare the keys' last use in
@@ -75,6 +81,7 @@ groups:
         for: 10m
         labels: { severity: warning }
         annotations:
+          panel: "35"            # Grafana panel the alert email links to
           summary: "{{ $value | humanize }} wrong ops passwords/min"
           description: >-
             Each address gets 429 after 10 wrong passwords, then one try every 6 s, so this is someone keeping at it, or
@@ -88,6 +95,7 @@ groups:
         for: 5m
         labels: { severity: warning }
         annotations:
+          panel: "29"            # Grafana panel the alert email links to
           summary: "Oldest pending refund is {{ $value | humanizeDuration }} old"
           description: >-
             The customer is still waiting for their money. Look the refund up in the Temporal UI (refund-<id>):
@@ -97,6 +105,7 @@ groups:
         expr: increase(payments_finalized_total{status="EXPIRED"}[15m]) > 0
         labels: { severity: warning }
         annotations:
+          panel: "21"            # Grafana panel the alert email links to
           summary: "Payments expired without a final provider status"
           description: >-
             Outcome unknown at expiry. Each gets a reconciliation workflow (reconcile-<paymentId>) that keeps
@@ -107,6 +116,7 @@ groups:
         for: 1m
         labels: { severity: critical }
         annotations:
+          panel: "22"            # Grafana panel the alert email links to
           summary: "{{ $value }} expired payment(s) need a reconciliation decision"
           description: >-
             The provider settled a payment after we expired it (money moved, customer was told we could not
@@ -120,6 +130,7 @@ groups:
         for: 5m
         labels: { severity: warning }
         annotations:
+          panel: "37"            # Grafana panel the alert email links to
           summary: "{{ $value }} settlement discrepancy(ies) need a person"
           description: >-
             The provider's daily settlement report disagrees with our records: money moved that we recorded as
@@ -135,6 +146,7 @@ groups:
         for: 10m
         labels: { severity: warning }
         annotations:
+          panel: "39"            # Grafana panel the alert email links to
           summary: "Yesterday's settlement report isn't reconciled"
           description: >-
             The latest reconciled day ended {{ $value | humanizeDuration }} ago. The provider's report may be late, or
@@ -168,5 +180,6 @@ groups:
         for: 5m
         labels: { severity: warning }
         annotations:
+          panel: "14"            # Grafana panel the alert email links to
           summary: "{{ $value | humanizePercentage }} of provider calls are failing"
           description: "Activities retry, but sustained errors delay payment results and eat into the rate limit."

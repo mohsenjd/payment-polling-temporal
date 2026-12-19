@@ -1,0 +1,23 @@
+{{/* Where people click from an alert. Change these two for your deployment. */}}
+{{ define "grafana" }}http://localhost:3000/d/payments{{ end }}
+{{ define "runbook" }}https://github.com/mohsenjd/payment-polling-temporal/blob/main/README.md{{ end }}
+
+{{ define "subject" }}[{{ if eq .Status "firing" }}{{ .CommonLabels.severity | toUpper }}{{ else }}RESOLVED{{ end }}] {{ .CommonLabels.alertname }}{{ if gt (len .Alerts.Firing) 1 }} ({{ len .Alerts.Firing }}){{ end }}{{ end }}
+
+{{ define "links" }}Runbook: {{ template "runbook" }}#{{ .Labels.alertname | toLower }}
+Dashboard: {{ template "grafana" }}{{ with .Annotations.panel }}?viewPanel={{ . }}{{ end }}{{ end }}
+
+{{ define "body.text" }}{{ range .Alerts }}{{ if eq .Status "firing" }}FIRING{{ else }}RESOLVED{{ end }}: {{ .Annotations.summary }}
+{{ .Annotations.description }}
+Since {{ .StartsAt.Format "2006-01-02 15:04:05 MST" }}{{ if eq .Status "resolved" }}, resolved {{ .EndsAt.Format "15:04:05 MST" }}{{ end }}
+{{ template "links" . }}
+
+{{ end }}{{ end }}
+
+{{ define "body.html" }}<div style="font-family:sans-serif;max-width:640px">
+{{ range .Alerts }}<div style="border-left:4px solid {{ if eq .Status "resolved" }}#2e7d32{{ else if eq .Labels.severity "critical" }}#c62828{{ else }}#ef6c00{{ end }};padding:8px 14px;margin:0 0 16px">
+<p style="margin:0 0 6px;font-weight:bold">{{ if eq .Status "firing" }}{{ .Labels.severity | toUpper }}{{ else }}RESOLVED{{ end }}: {{ .Annotations.summary }}</p>
+<p style="margin:0 0 6px">{{ .Annotations.description }}</p>
+<p style="margin:0 0 6px;color:#555;font-size:13px">Since {{ .StartsAt.Format "2006-01-02 15:04:05 MST" }}{{ if eq .Status "resolved" }}, resolved {{ .EndsAt.Format "15:04:05 MST" }}{{ end }}</p>
+<p style="margin:0;font-size:13px"><a href="{{ template "runbook" }}#{{ .Labels.alertname | toLower }}">Runbook</a> · <a href="{{ template "grafana" }}{{ with .Annotations.panel }}?viewPanel={{ . }}{{ end }}">Dashboard</a></p>
+</div>{{ end }}</div>{{ end }}

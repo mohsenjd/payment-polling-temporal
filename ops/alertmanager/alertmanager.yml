@@ -1,0 +1,49 @@
+# Where Prometheus's alerts go (docker-compose.yml mounts this directory; rules are in ops/prometheus/alerts.yml).
+# Demo: both receivers are email to Mailpit (http://localhost:8025), so you see exactly what on-call would get.
+# Production: swap the receivers for PagerDuty / Opsgenie (page) and Slack (team); see README, "Routing alerts".
+global:
+  smtp_smarthost: mailpit:1025
+  smtp_from: alerts@payments.example.test
+  smtp_require_tls: false        # Mailpit only; a real mail server needs TLS (and smtp_auth_* from a secret)
+  resolve_timeout: 5m
+
+templates:
+  - /etc/alertmanager/templates/*.tmpl
+
+route:
+  receiver: team                 # anything not matched below
+  group_by: [alertname]          # one message per alert, listing every instance (e.g. each merchant), not one each
+  group_wait: 10s                # demo; production 30s: wait for related alerts to arrive together
+  group_interval: 2m             # how soon a changed group (a new instance, a resolution) is sent again
+  repeat_interval: 12h           # a warning still firing is repeated twice a day
+  routes:
+    - matchers: [severity="critical"]
+      receiver: page
+      repeat_interval: 1h        # a critical alert keeps paging until someone fixes it (or silences it)
+
+inhibit_rules:
+  # The app is down: every other alert is about the app, and their metrics vanished with it. Page once.
+  - source_matchers: [alertname="PaymentAppDown"]
+    target_matchers: [alertname!="PaymentAppDown"]
+  # Calls are failing: "calls are slow" adds nothing.
+  - source_matchers: [alertname="ProviderErrorRateHigh"]
+    target_matchers: [alertname="ProviderSlow"]
+  # Expired payments that need a person already say it; "payments are expiring" is the same story, earlier.
+  - source_matchers: [alertname="PaymentNeedsReconciliation"]
+    target_matchers: [alertname="PaymentsExpiring"]
+
+receivers:
+  - name: page                   # production: pagerduty_configs (routing_key_file) — wakes someone up
+    email_configs:
+      - to: oncall@payments.example.test
+        send_resolved: true
+        headers: { Subject: '{{ template "subject" . }}' }
+        html: '{{ template "body.html" . }}'
+        text: '{{ template "body.text" . }}'
+  - name: team                   # production: slack_configs (api_url_file) — read in working hours
+    email_configs:
+      - to: payments-team@payments.example.test
+        send_resolved: true
+        headers: { Subject: '{{ template "subject" . }}' }
+        html: '{{ template "body.html" . }}'
+        text: '{{ template "body.text" . }}'

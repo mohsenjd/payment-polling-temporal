@@ -2,6 +2,11 @@ global:
   scrape_interval: 5s
   evaluation_interval: 5s
 
+alerting:                      # firing alerts go to Alertmanager, which routes them (ops/alertmanager)
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
 rule_files:
   - alerts.yml
 

@@ -4,6 +4,7 @@
 # Temporal: localhost:7233, UI http://localhost:8233
 # Mailpit:  SMTP localhost:1025, UI http://localhost:8025 (run the app with --demo.email.mode=smtp)
 # Prometheus: http://localhost:9090 (scrapes the app; alert rules in ops/prometheus/alerts.yml)
+# Alertmanager: http://localhost:9093 (routes alerts; the demo sends them as emails to Mailpit)
 # Grafana:    http://localhost:3000 (the "Payments" dashboard from ops/grafana; view without logging in)
 services:
   postgres:
@@ -52,6 +53,18 @@ services:
       - ./ops/prometheus:/etc/prometheus:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    depends_on:
+      - alertmanager
+
+  alertmanager:
+    image: prom/alertmanager:v0.31.0
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
+    ports:
+      - "9093:9093"
+    volumes:
+      - ./ops/alertmanager:/etc/alertmanager:ro
+    depends_on:
+      - mailpit
 
   grafana:
     image: grafana/grafana-oss:12.4.3

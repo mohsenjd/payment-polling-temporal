@@ -272,7 +272,7 @@ Business metrics are recorded in activities and application code, never in workf
 workflow code re-runs on replay, so counting there would double-count. All counters are
 registered at 0 on startup so `rate()`/`increase()` work before the first event.
 
-Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with `promtool test rules`), visible at http://localhost:9090/alerts:
+Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with `promtool test rules`), visible at http://localhost:9090/alerts and [sent to people](#routing-alerts) by Alertmanager:
 
 | Alert | Fires when |
 |---|---|
@@ -290,6 +290,99 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `SettlementDiscrepancies` | a settlement discrepancy has been open for 5 min |
 | `SettlementNotReconciled` | yesterday's settlement report still isn't reconciled 6 h into today (the latest reconciled day ended over 30 h ago) |
 | `WebhookSecretsUnreadable` (critical) | a merchant's webhook secret is encrypted with a key that isn't configured, or failed to decrypt while signing, for 2 min ([rotation](#rotating-the-encryption-key)) |
+
+### Routing alerts
+
+Prometheus sends firing alerts to Alertmanager (http://localhost:9093, `ops/alertmanager/alertmanager.yml`), which
+decides who hears about them. In the demo both receivers are email to Mailpit (http://localhost:8025), so you see the
+exact message on-call would get:
+
+| | Critical | Warning |
+|---|---|---|
+| Receiver | `page` (production: PagerDuty or Opsgenie) | `team` (production: a Slack channel) |
+| Repeated while firing | every hour | every 12 hours |
+| Alerts | `PaymentAppDown`, `PaymentTrackingStuck`, `PaymentNeedsReconciliation`, `WebhookSecretsUnreadable` | the other ten |
+
+- **One message per alert**, listing every instance (each merchant, each channel), sent 10 s after the first one
+  fires so related ones arrive together, and a "RESOLVED" message when it clears.
+- **Some alerts hide others**: while `PaymentAppDown` fires nothing else is sent (every other alert is about the app,
+  and their metrics vanished with it); `ProviderErrorRateHigh` hides `ProviderSlow`; `PaymentNeedsReconciliation`
+  hides `PaymentsExpiring`.
+- **Every message links** to the alert's [runbook](#runbook) entry and its panel on the Payments dashboard. Both
+  addresses are at the top of `ops/alertmanager/templates/email.tmpl`; change them for your deployment.
+- **CI checks** the config with `amtool check-config`, that a critical alert pages and a warning (or an alert with
+  no severity) goes to the team, and that every rule is either critical or warning.
+- **Silence** an alert you are working on in the Alertmanager UI (or `amtool silence add alertname=…`), so it stops
+  repeating; it comes back if it is still firing when the silence ends.
+
+For production: replace the email receivers with `pagerduty_configs` and `slack_configs`, keeping their keys in
+files mounted from a secret (`routing_key_file`, `api_url_file`); run two or more Alertmanagers as a cluster; and add
+an always-firing "watchdog" alert sent to a dead man's switch (e.g. Healthchecks.io), which pages if the alerts stop
+arriving, because nothing above can tell you that Prometheus or Alertmanager itself is down.
+
+### Runbook
+
+What to do when each alert fires. The alert emails link here.
+
+#### PaymentAppDown
+Prometheus can't scrape the app for 1 minute: nothing polls the provider, sends notifications or answers the API.
+Check the process and its last log lines (out of memory, failed startup, a [production-mode](#production-mode) refusal),
+then `/actuator/health`. Payments are safe: Temporal keeps every workflow and they carry on when workers return.
+
+#### PaymentTrackingStuck
+The oldest pending payment is past the polling timeout, so tracking itself is broken. Check Temporal (UI at
+http://localhost:8233: are workflows running, are tasks waiting?), the workers' task slots on the dashboard, and the
+`PendingPaymentStarter` logs.
+
+#### PaymentNeedsReconciliation
+An expired payment needs a decision: the provider settled it late or still has no final status. List them with
+`GET /api/admin/reconciliations` and decide each one (accept or refund), as described in the reconciliation section.
+
+#### WebhookSecretsUnreadable
+Merchants' webhook secrets are encrypted with a key the app doesn't have, so their webhooks can't be signed.
+`GET /api/admin/webhook-secrets/keys` shows the missing key id; put that key back, restart, re-encrypt, then remove it
+([rotation](#rotating-the-encryption-key)).
+
+#### NotificationDeadLettered
+An email or webhook gave up after its retries. `GET /api/admin/dead-letters?status=OPEN` lists them; once the
+endpoint works, replay (`POST /api/admin/dead-letters/{id}/replay`) or resolve by hand. A merchant can see its own
+delivery attempts and redeliver.
+
+#### ProviderErrorRateHigh
+More than a quarter of provider calls fail (5xx, 408, 429, no answer). Check the provider's status page and the
+Provider row of the dashboard. Activities retry by themselves; if it lasts, tell merchants results are delayed.
+
+#### ProviderSlow
+A provider endpoint's p95 is above 5 s. Calls give up at 13 s and activities at 15 s, so a little slower becomes
+timeouts. Check the provider's status page; if it lasts, ask them.
+
+#### PaymentsExpiring
+Payments are reaching their polling timeout without a final status. Reconciliation starts by itself; look for a
+pattern (one payment method, one merchant) and whether the provider is degraded.
+
+#### RefundTakingLong
+The oldest pending refund is older than 30 minutes. Look it up at the provider; set the threshold to how long your
+provider's refunds really take.
+
+#### MerchantRateLimited
+A merchant has been over its rate limit for 10 minutes: usually a retry loop that ignores `Retry-After`. Contact
+them; if the traffic is real, raise their limit (`demo.rate-limit.merchants.<id>`).
+
+#### ApiAuthFailuresHigh
+Many payment API requests have no key or an unknown one: a merchant still sending a revoked key, or someone guessing.
+Addresses over the limit already get `429`. Check recent key revocations in the audit trail.
+
+#### OpsLoginFailures
+Wrong ops or metrics passwords, steadily. If it isn't a colleague with an old password, someone is guessing: check
+where it comes from at the load balancer, and rotate the passwords.
+
+#### SettlementDiscrepancies
+The provider's settlement report disagrees with our records. `GET /api/admin/settlements/discrepancies` lists them
+with what each side says; resolve each once you know which is right.
+
+#### SettlementNotReconciled
+Yesterday's report still isn't reconciled 6 hours into today: the report is late or the run failed. Check the
+provider, then run it again with `POST /api/admin/settlements/{date}/run`.
 
 ### Dashboard
 
