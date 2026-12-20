@@ -1,9 +1,12 @@
 server:
   port: 8080
+  shutdown: graceful           # on SIGTERM (docker stop, a Kubernetes rollout): finish in-flight requests, take no new ones
 
 spring:
   application:
     name: payment-polling-temporal
+  lifecycle:
+    timeout-per-shutdown-phase: 20s   # then stop anyway; keep below the container's stop timeout (docker: 30s in compose)
   # Used when running without Spring Boot's Docker Compose support (e.g. `java -jar`, or against a real DB).
   # With `./mvnw spring-boot:run` the connection details come from docker-compose.yml automatically.
   datasource:
@@ -36,6 +39,8 @@ spring:
 demo:
   production: false            # true (or the Spring profile prod): refuse to start while any demo setting is left
                                # (README, "Production mode"); false: the same list is a startup warning
+  revoke-published-keys: false # true: revoke the API keys the migrations seed (they are in the repository) at startup,
+                               # audited; how a fresh production database gets past the check above
   default-merchant-callback-url: http://localhost:${server.port}/fake-merchant/webhook
   psp:
     base-url: http://localhost:${server.port}/fake-psp

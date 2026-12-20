@@ -1,0 +1,14 @@
+# Production mode in containers, on its own project (own database and Temporal data), for trying the image the way it
+# would run in production. Stop the demo first (same ports), then:
+#   cp prod.env.example prod.env    # and fill it in (README, "Running in a container")
+#   docker compose -p payments-prod --env-file prod.env -f docker-compose.yml -f docker-compose.prod.yml --profile app up -d --build
+# With any demo setting left, the app refuses to start and lists them: docker compose -p payments-prod logs app
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in prod.env}   # used when the database is first created
+
+  app:
+    env_file: [prod.env]
+    environment:
+      DEMO_PRODUCTION: "true"    # here, not in prod.env, so it can't be left out

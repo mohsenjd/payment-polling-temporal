@@ -164,6 +164,74 @@ Things to try:
 - Look at the data: `docker compose exec postgres psql -U payments -c 'select amount, status, psp_reference, failure_reason from payments'`.
 - **Take the merchant down and follow the alert**, see [Dead letters](#dead-letters).
 
+### Running in a container
+
+The `Dockerfile` builds the app into an image: a JDK stage compiles it, and the image itself has only a JRE
+(Temurin 21 on Alpine), with no build tools, fonts or gnupg. Spring Boot's layers are copied separately, so rebuilding
+after a code change only replaces the last, small layer; dependencies stay cached. The app runs as user 10001. Its
+heap is sized from the container's memory limit (`MaxRAMPercentage=75`), and it exits on running out of memory, so it
+gets restarted rather than limping on. A `HEALTHCHECK` asks `/actuator/health`.
+
+```bash
+docker compose --profile app up -d --build     # the whole stack, with the app in a container (stop ./mvnw first: same port)
+docker compose --profile app logs -f app
+docker compose --profile app stop app          # graceful: in-flight requests finish (up to 20 s), then it exits
+```
+
+The `app` service is behind a profile, so `./mvnw spring-boot:run` and a plain `docker compose up` don't start it.
+Compose runs it with a read-only root filesystem (only `/tmp` is writable), with no Linux capabilities and no
+privilege escalation, and with a 1 GB memory limit. It waits until Postgres and Temporal report healthy. Prometheus
+scrapes it on the same port as the app run with `./mvnw`.
+
+`docker stop` (or a Kubernetes rollout) sends SIGTERM to the JVM, which runs as PID 1.
+`server.shutdown: graceful` then stops taking requests and finishes the ones in flight, for up to
+`spring.lifecycle.timeout-per-shutdown-phase` (20 s). Compose's `stop_grace_period` (30 s) is above that; in
+Kubernetes, keep `terminationGracePeriodSeconds` above it too. A workflow activity cut off mid-way is retried by
+Temporal on the next instance.
+
+**Production mode in containers.** `prod.env.example` lists every setting [production mode](#production-mode)
+requires, with a note on how to generate each one. As shipped, every value in it is refused, so a copy that wasn't
+filled in won't start. `docker-compose.prod.yml` runs the stack as its own compose project, with its own database and
+Temporal data. It sets `DEMO_PRODUCTION=true` itself, so the setting can't be left out of the env file:
+
+```bash
+docker compose --profile app down                 # the demo uses the same ports
+cp prod.env.example prod.env                      # git ignores prod.env; fill in every value
+docker compose -p payments-prod --env-file prod.env -f docker-compose.yml -f docker-compose.prod.yml \
+  --profile app up -d --build
+docker compose -p payments-prod logs app          # with a demo setting left: "Production mode is on, but ..." and the list
+```
+
+With everything filled in, it starts. `demo.revoke-published-keys=true` (in the example file) revokes the API keys
+that the migrations seed, which are in this repository. Each revocation is audited as `system`. Then `/demo.html`
+and the fake provider and merchant answer nobody, and `demo-key-…` gets `401`. On a fresh database this is the only
+way past the published-keys check: the app can't be started to revoke them through the admin API.
+
+The image is built and scanned in CI (job *Container image*), but not pushed to a registry. CI then starts it with
+Postgres and Temporal, waits for it to report healthy, and sends a payment through. It also checks that production
+mode refuses the demo settings. The scan is Trivy: it fails on any HIGH or CRITICAL finding that has a fix. To scan
+locally:
+
+```bash
+docker build -t payment-polling-temporal:local .
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivyignore.yaml:/.trivyignore.yaml:ro" \
+  aquasec/trivy:0.77.0 image --db-repository ghcr.io/aquasecurity/trivy-db:2 \
+  --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1 --ignorefile /.trivyignore.yaml \
+  --ignore-unfixed --severity HIGH,CRITICAL payment-polling-temporal:local
+```
+
+Findings are handled like this:
+
+- **Patched dependency versions.** Where Spring Boot 3.5.16 manages a vulnerable version, the `pom.xml` overrides it
+  with a patched one: Tomcat, Jackson, the Postgres driver, HttpCore and Guava. Remove each override once a Boot
+  upgrade brings that version or newer.
+- **Alpine fixes.** The image takes Alpine's security fixes at build time (`apk upgrade`).
+- **Accepted findings.** What can't be fixed yet is listed in `.trivyignore.yaml`, each entry with why it doesn't
+  apply here and an expiry date that makes CI fail again:
+  - Two Spring MVC issues in XSLT views and server-sent events. The app uses neither, and the fix only exists in
+    Spring Framework 7.
+  - Two busybox issues that Alpine hasn't fixed yet.
+
 ## Access
 
 **Merchants** call the payment API (`/api/payments/**`), and read their [audit trail](#audit-trail) (`/api/audit`), [statements](#merchant-statements) (`/api/statements/{date}`) and [webhook settings and deliveries](#webhook-settings) (`/api/webhook`, [log](#webhook-delivery-log)), with `Authorization: Bearer <api key>`. The merchant is the
@@ -852,7 +920,8 @@ curl -s -u ops:ops-change-me localhost:8080/api/admin/statements/m_123/2026-12-1
 ## Tests
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request:
-`./mvnw verify` (all tests below, with Testcontainers on the runner's Docker), and
+`./mvnw verify` (all tests below, with Testcontainers on the runner's Docker); the container image, scanned and
+started ([Running in a container](#running-in-a-container)); and
 `promtool check config` plus `promtool test rules ops/prometheus/alerts.test.yml`, which feeds made-up
 metrics to each alert and checks that it fires when it should, with the expected text. To run those locally:
 
@@ -899,7 +968,10 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   usernames are counted as `other`. `OpsLoginLimiterTest`: the bucket on a fake clock, remembered credentials expire,
   usernames are logged on one line.
 - `ProductionReadinessTest`: the shipped `application.yml` names all 11 demo settings, a clean configuration starts,
-  each rule on its own, and production mode (property or `prod` profile) refuses to start where the demo only warns.
+  each rule on its own (including `change-me` placeholders), production mode (property or `prod` profile) refuses to
+  start where the demo only warns, and published keys are revoked only when `demo.revoke-published-keys` asks, and
+  before the check. `ProductionStartIntegrationTest`: production mode with every demo setting replaced, on a freshly
+  migrated database: the seeded keys are revoked (each audited as `system`), the app starts, and the keys get `401`.
   `ProductionModeIntegrationTest`: in production mode the demo page and the fake provider and merchant answer `403`,
   ops included, while health and the payment API work.
 - `BulkPollingIntegrationTest`: 12 payments in bulk mode settle through the changes feed over real
@@ -1045,20 +1117,27 @@ server opens:
 |---|---|
 | `{noop}` or demo ops / metrics passwords | not a `{bcrypt}` (or `{argon2}`, `{scrypt}`, `{pbkdf2}`) hash |
 | `webhook-secret` `change-me`, or any signing secret under 32 characters | guessable; the demo's are in the repository |
-| the demo `secret-encryption-key`, as the current key or one still in the ring | in the repository, so merchants' stored secrets would be readable |
+| the demo `secret-encryption-key`, as the current key or one still in the ring, or a `change-me` placeholder | in the repository, so merchants' stored secrets would be readable |
 | `require-https-callbacks: false`; a default callback URL that is not https or is the fake merchant | webhooks would go out unencrypted, or nowhere real |
 | `demo.psp.base-url` at the built-in fake provider | |
 | `demo.email.mode` other than `smtp` | customers' emails would only be logged |
-| the default database password (`payments`) | |
+| the default database password (`payments`), or a `change-me` placeholder | |
 | the merchant rate limit or the failed-authentication limit turned off | |
 | `trusted-proxies` of `0.0.0.0/0`, `::/0` or `*` | any client could pick its own address with `X-Forwarded-For` |
-| the published API keys (`demo-key-…`, `test-key-…`) still active in the database | anyone who read the repository could call the API as those merchants; revoke them with the admin API |
+| the published API keys (`demo-key-…`, `test-key-…`) still active in the database | anyone who read the repository could call the API as those merchants; revoke them with the admin API, or start once with `demo.revoke-published-keys=true` |
+
+`demo.revoke-published-keys=true` revokes those keys at startup, before the check, with an audit event for each
+(actor `system`). The migrations seed them, so a fresh production database has them too, and this is how it gets
+past the check ([in a container](#running-in-a-container)).
 
 In production mode `/demo.html`, `/fake-psp/**` and `/fake-merchant/**` also answer `403` to everyone, ops included.
 
 ### Before production
 
 - Start with `demo.production=true` ([production mode](#production-mode)): the app then refuses to start on any demo setting.
+- Push the image to your registry from CI, tagged with the commit and signed (e.g. cosign). Deploy it by digest, and
+  rescan it on a schedule as well as on build: new CVEs appear in images that haven't changed. Upgrade to Spring Boot 4
+  to drop the `pom.xml` version overrides and the accepted Spring MVC findings.
 - Run Temporal as a proper cluster (or Temporal Cloud) instead of the dev server.
 - Use realistic polling values, e.g. initial 10s, max 10m, timeout 24h–72h depending on the payment method.
 - Size the reconciliation window to how late your provider can settle (often days).

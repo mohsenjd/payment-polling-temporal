@@ -6,7 +6,38 @@
 # Prometheus: http://localhost:9090 (scrapes the app; alert rules in ops/prometheus/alerts.yml)
 # Alertmanager: http://localhost:9093 (routes alerts; the demo sends them as emails to Mailpit)
 # Grafana:    http://localhost:3000 (the "Payments" dashboard from ops/grafana; view without logging in)
+# App in a container instead of ./mvnw (stop that one first, both use port 8080):
+#   docker compose --profile app up -d --build
+# Production-like (own project and data; README, "Running in a container"):
+#   docker compose -p payments-prod --env-file prod.env -f docker-compose.yml -f docker-compose.prod.yml --profile app up -d --build
 services:
+  app:
+    profiles: [app]              # not started by ./mvnw spring-boot:run or a plain `docker compose up`
+    build: .
+    image: payment-polling-temporal:local
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/payments
+      SPRING_TEMPORAL_CONNECTION_TARGET: temporal:7233
+      SPRING_MAIL_HOST: mailpit
+    ports:
+      - "8080:8080"              # Prometheus scrapes host.docker.internal:8080, so this one too, unchanged
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    restart: unless-stopped
+    stop_grace_period: 30s       # above spring.lifecycle.timeout-per-shutdown-phase (20s): in-flight work finishes
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g                # the JVM sizes its heap from this (MaxRAMPercentage in the Dockerfile)
+
   postgres:
     image: postgres:17.6-alpine
     environment:
@@ -32,6 +63,11 @@ services:
       - "8233:8233"
     volumes:
       - temporaldata:/data
+    healthcheck:                 # the app's container waits for this; the app needs Temporal at startup
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     labels:
       # not a service Spring Boot knows; just wait for its port
       org.springframework.boot.readiness-check.tcp.connect-timeout: 2s

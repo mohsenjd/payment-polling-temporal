@@ -8,7 +8,13 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
+import com.example.paymentpolling.audit.Actor;
+import com.example.paymentpolling.audit.AuditAction;
+import com.example.paymentpolling.audit.AuditEvent;
+import com.example.paymentpolling.audit.AuditTrail;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.InitializingBean;
@@ -19,6 +25,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Production mode ({@code demo.production=true}, or the Spring profile {@code prod}): the app refuses to start while
@@ -27,6 +34,10 @@ import org.springframework.stereotype.Component;
  *
  * <p>Runs once the database is migrated (so the seeded demo API keys can be looked for) and before the web server
  * starts, so a refused start never serves a request.
+ *
+ * <p>The migrations seed the demo's API keys, so a fresh production database has them too, and the app could never
+ * start to have them revoked. {@code demo.revoke-published-keys=true} revokes them (now, no grace period, audited as
+ * the system) before the check.
  */
 @Component
 @DependsOn("flywayInitializer")
@@ -42,15 +53,21 @@ public class ProductionReadiness implements InitializingBean {
 
     private final Environment env;
     private final Supplier<List<String>> activeDemoKeys;
+    private final IntSupplier revokePublishedKeys;
 
     @org.springframework.beans.factory.annotation.Autowired
-    public ProductionReadiness(Environment env, JdbcClient jdbc) {
-        this(env, () -> activeDemoKeys(jdbc));
+    public ProductionReadiness(Environment env, JdbcClient jdbc, TransactionTemplate tx, AuditTrail audit) {
+        this(env, () -> activeDemoKeys(jdbc), () -> tx.execute(s -> revokePublishedKeys(jdbc, audit)));
     }
 
     ProductionReadiness(Environment env, Supplier<List<String>> activeDemoKeys) {
+        this(env, activeDemoKeys, () -> 0);
+    }
+
+    ProductionReadiness(Environment env, Supplier<List<String>> activeDemoKeys, IntSupplier revokePublishedKeys) {
         this.env = env;
         this.activeDemoKeys = activeDemoKeys;
+        this.revokePublishedKeys = revokePublishedKeys;
     }
 
     public static boolean isProduction(Environment env) {
@@ -59,6 +76,12 @@ public class ProductionReadiness implements InitializingBean {
 
     @Override
     public void afterPropertiesSet() {
+        if (env.getProperty("demo.revoke-published-keys", Boolean.class, false)) {
+            int revoked = revokePublishedKeys.getAsInt();
+            if (revoked > 0) {
+                log.warn("Revoked {} API key(s) published in the repository (demo.revoke-published-keys=true)", revoked);
+            }
+        }
         List<String> problems = problems();
         if (problems.isEmpty()) {
             return;
@@ -94,7 +117,9 @@ public class ProductionReadiness implements InitializingBean {
                         }
                     }
                 });
-        if (DEMO_ENCRYPTION_KEY.equals(env.getProperty("demo.merchant.secret-encryption-key"))
+        if (env.getProperty("demo.merchant.secret-encryption-key", "").contains("change-me")) {
+            p.add("demo.merchant.secret-encryption-key is a placeholder: set 32 random bytes, base64 (openssl rand -base64 32)");
+        } else if (DEMO_ENCRYPTION_KEY.equals(env.getProperty("demo.merchant.secret-encryption-key"))
                 || Binder.get(env).bind("demo.merchant.secret-encryption-keys", Bindable.mapOf(String.class, String.class))
                 .orElse(Map.of()).containsValue(DEMO_ENCRYPTION_KEY)) {
             p.add("demo.merchant.secret-encryption-key(s) still include the demo key, which is in the repository: add a"
@@ -113,8 +138,10 @@ public class ProductionReadiness implements InitializingBean {
         if (!"smtp".equals(env.getProperty("demo.email.mode"))) {
             p.add("demo.email.mode is not smtp: customer emails would only be written to the log");
         }
-        if ("payments".equals(env.getProperty("spring.datasource.password"))) {
-            p.add("spring.datasource.password is the demo's (payments): set DB_PASSWORD from a secret");
+        String dbPassword = env.getProperty("spring.datasource.password", "");
+        if ("payments".equals(dbPassword) || dbPassword.contains("change-me")) {
+            p.add("spring.datasource.password is the demo's (" + ("payments".equals(dbPassword) ? "payments" : "a placeholder")
+                    + "): set DB_PASSWORD from a secret");
         }
         if (!env.getProperty("demo.rate-limit.enabled", Boolean.class, true)) {
             p.add("demo.rate-limit.enabled is false: one merchant could flood the API and the provider");
@@ -149,13 +176,35 @@ public class ProductionReadiness implements InitializingBean {
 
     /** Seeded demo and test keys that still work (or work until a grace period ends): merchant and key prefix. */
     private static List<String> activeDemoKeys(JdbcClient jdbc) {
-        List<String> hashes = DEMO_API_KEYS.stream().map(ProductionReadiness::sha256).toList();
-        return jdbc.sql("""
-                        select merchant_id || ' ' || coalesce(key_prefix, '(no prefix)') from merchant_api_keys
-                         where (revoked_at is null or revoked_at > now())
-                           and (key_hash in (:hashes) or key_prefix like 'demo-key-%' or key_prefix like 'test-key-%')
-                         order by 1""")
-                .param("hashes", hashes).query(String.class).list();
+        return jdbc.sql("select merchant_id || ' ' || coalesce(key_prefix, '(no prefix)') from merchant_api_keys"
+                        + " where (revoked_at is null or revoked_at > now()) and " + PUBLISHED + " order by 1")
+                .param("hashes", publishedHashes()).query(String.class).list();
+    }
+
+    private static final String PUBLISHED = """
+            (key_hash in (:hashes) or key_prefix like 'demo-key-%' or key_prefix like 'test-key-%')""";
+
+    /** Revokes the seeded demo and test keys that still work, each with an audit event; returns how many. */
+    private static int revokePublishedKeys(JdbcClient jdbc, AuditTrail audit) {
+        record Key(UUID id, String merchantId, String keyPrefix) { }
+        List<Key> keys = jdbc.sql("select id, merchant_id, key_prefix from merchant_api_keys"
+                        + " where (revoked_at is null or revoked_at > now()) and " + PUBLISHED + " for update")
+                .param("hashes", publishedHashes()).query(Key.class).list();
+        for (Key k : keys) {
+            jdbc.sql("""
+                            update merchant_api_keys set revoked_at = now(), revoked_by = :by, revoke_reason = :reason
+                             where id = :id""")
+                    .param("by", Actor.SYSTEM.name()).param("reason", "published in the repository")
+                    .param("id", k.id()).update();
+            audit.record(AuditEvent.of(Actor.SYSTEM, AuditAction.API_KEY_REVOKED).merchant(k.merchantId()).subject(k.id())
+                    .detail("prefix", k.keyPrefix()).detail("reason", "published in the repository")
+                    .detail("setting", "demo.revoke-published-keys"));
+        }
+        return keys.size();
+    }
+
+    private static List<String> publishedHashes() {
+        return DEMO_API_KEYS.stream().map(ProductionReadiness::sha256).toList();
     }
 
     private static String sha256(String s) {

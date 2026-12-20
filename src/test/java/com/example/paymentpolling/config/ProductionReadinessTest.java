@@ -82,6 +82,10 @@ class ProductionReadinessTest {
         assertThat(new ProductionReadiness(ready().withProperty("demo.merchant.secret-encryption-keys.old",
                 ProductionReadiness.DEMO_ENCRYPTION_KEY).withProperty("demo.merchant.secret-encryption-key-id", "default"), NO_KEYS)
                 .problems()).singleElement().asString().contains("demo key");
+        assertThat(new ProductionReadiness(ready().withProperty("demo.merchant.secret-encryption-key", "change-me"), NO_KEYS)
+                .problems()).singleElement().asString().contains("secret-encryption-key is a placeholder");
+        assertThat(new ProductionReadiness(ready().withProperty("spring.datasource.password", "change-me"), NO_KEYS)
+                .problems()).singleElement().asString().contains("spring.datasource.password is the demo's (a placeholder)");
         assertThat(new ProductionReadiness(ready(), () -> List.of("m_x test-key-m_x")).problems())
                 .singleElement().asString().contains("m_x test-key-m_x");
     }
@@ -96,5 +100,20 @@ class ProductionReadinessTest {
         prodProfile.setActiveProfiles("prod");
         assertThat(ProductionReadiness.isProduction(prodProfile)).isTrue();
         assertThatCode(() -> new ProductionReadiness(shipped(), NO_KEYS).afterPropertiesSet()).doesNotThrowAnyException();
+    }
+
+    @Test
+    void publishedKeysAreRevokedOnlyWhenAskedAndBeforeTheCheck() throws Exception {
+        var keys = new java.util.ArrayList<>(List.of("m_123 demo-key-m_123"));
+        var revokes = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.IntSupplier revoke = () -> { revokes.incrementAndGet(); int n = keys.size(); keys.clear(); return n; };
+
+        assertThatThrownBy(() -> new ProductionReadiness(ready(), () -> List.copyOf(keys), revoke).afterPropertiesSet())
+                .hasMessageContaining("m_123 demo-key-m_123");
+        assertThat(revokes).hasValue(0);
+
+        assertThatCode(() -> new ProductionReadiness(ready().withProperty("demo.revoke-published-keys", "true"),
+                () -> List.copyOf(keys), revoke).afterPropertiesSet()).doesNotThrowAnyException();
+        assertThat(revokes).hasValue(1);
     }
 }

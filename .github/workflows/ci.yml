@@ -63,3 +63,55 @@ jobs:
           if grep -E 'severity:' ops/prometheus/alerts.yml | grep -vE 'severity: (critical|warning) '; then
             echo "::error::every alert needs severity critical or warning"; exit 1
           fi
+
+  image:
+    name: Container image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v4
+      # Built, not pushed: loaded into the runner's Docker for the scan and the start below.
+      - name: docker build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: payment-polling-temporal:local
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # Fails on any HIGH or CRITICAL finding that has a fix, except those accepted in .trivyignore.yaml (each says why,
+      # and expires). The vulnerability databases come from GHCR.
+      - name: Scan with Trivy
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD/.trivyignore.yaml:/.trivyignore.yaml:ro" aquasec/trivy:0.77.0 image \
+            --db-repository ghcr.io/aquasecurity/trivy-db:2 --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1 \
+            --ignorefile /.trivyignore.yaml --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 \
+            payment-polling-temporal:local
+      # The image starts as compose runs it (read-only, non-root, no capabilities) and reports healthy.
+      - name: Start with Postgres and Temporal, wait for healthy
+        run: docker compose --profile app up -d --no-build --wait --wait-timeout 180 app
+      - name: A payment goes through
+        run: |
+          KEY='Authorization: Bearer demo-key-m_123'
+          ID=$(curl -sf -X POST localhost:8080/api/payments -H "$KEY" -H 'Content-Type: application/json' \
+                 -d '{"amount":25.00,"currency":"EUR","customerEmail":"buyer@example.com"}' | jq -r .id)
+          for i in $(seq 1 40); do
+            STATUS=$(curl -sf -H "$KEY" "localhost:8080/api/payments/$ID" | jq -r .status)
+            [ "$STATUS" != PENDING ] && break; sleep 3
+          done
+          echo "payment $ID: $STATUS"
+          [ "$STATUS" = SUCCEEDED ] || [ "$STATUS" = FAILED ]
+      # Production mode with the demo's settings must refuse to start.
+      - name: Production mode refuses the demo settings
+        run: |
+          if docker run --rm --network payment-polling-temporal_default -e DEMO_PRODUCTION=true \
+               -e DB_URL=jdbc:postgresql://postgres:5432/payments -e SPRING_TEMPORAL_CONNECTION_TARGET=temporal:7233 \
+               payment-polling-temporal:local > refused.log 2>&1; then
+            echo "::error::production mode started with the demo settings"; exit 1
+          fi
+          grep -q "Production mode is on, but" refused.log
+      - name: App logs
+        if: failure()
+        run: docker compose --profile app logs app
