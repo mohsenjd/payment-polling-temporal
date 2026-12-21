@@ -21,7 +21,8 @@ class ConfigRulesTest {
 
     @Configuration
     @EnableConfigurationProperties({NotificationProperties.class, PollingProperties.class, ReconciliationProperties.class,
-            SettlementProperties.class, WebhookDeliveryProperties.class, WebhookHealthProperties.class})
+            SettlementProperties.class, WebhookDeliveryProperties.class, WebhookHealthProperties.class,
+            WatchdogProperties.class})
     static class Props {
     }
 
@@ -60,6 +61,9 @@ class ConfigRulesTest {
             "demo.webhook-deliveries.retention | 0s | demo.webhook-deliveries.retention (0s) must be greater than 0",
             "demo.webhook-deliveries.on-demand-sends-per-minute | 0 | demo.webhook-deliveries.on-demand-sends-per-minute (0) must be between 1 and 600",
             "demo.webhook-deliveries.on-demand-burst | 0 | demo.webhook-deliveries.on-demand-burst (0) must be between 1 and 100",
+            "demo.watchdog.check-interval | 0s | demo.watchdog.check-interval (0s) must be greater than 0",
+            "demo.watchdog.silent-after | 30s | demo.watchdog.silent-after (30s) must be longer than demo.watchdog.check-interval (30s): a silence must be noticed",
+            "demo.watchdog.email | nobody | demo.watchdog.email (nobody) must be an email address",
             "demo.webhook-health.warn-after | 0s | demo.webhook-health.warn-after (0s) must be greater than 0",
             "demo.webhook-health.second-warning-after | 30m | demo.webhook-health.second-warning-after (30m) must be longer than demo.webhook-health.warn-after (1h)",
             "demo.webhook-health.pause-after | 12h | demo.webhook-health.pause-after (12h) must be longer than demo.webhook-health.second-warning-after (24h)",

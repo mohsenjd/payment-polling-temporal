@@ -6,6 +6,18 @@ rule_files:
 evaluation_interval: 15s
 
 tests:
+  - name: the watchdog always fires
+    interval: 15s
+    input_series: []
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              summary: Alerting pipeline heartbeat (always firing)
+              description: If this stops reaching the app, Prometheus or Alertmanager is down and no other alert gets through.
+
   - name: app not scraped for a minute is critical
     interval: 15s
     input_series:

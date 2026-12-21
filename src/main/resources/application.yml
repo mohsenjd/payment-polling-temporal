@@ -72,6 +72,10 @@ demo:
     min-failures: 5              # failed attempts needed first
     check-interval: 1m           # how often endpoints are checked and held webhooks of resumed ones sent
     catch-up-batch: 50           # held webhooks sent per merchant per check, oldest first
+  watchdog:                  # dead man's switch: Alertmanager sends the always-firing Watchdog alert here every minute
+    silent-after: 5m           # no heartbeat this long (once the first one came): tell email, directly over SMTP
+    check-interval: 30s
+    email: oncall@payments.example.test    # who is told: the "page" receiver's address (ops/alertmanager/alertmanager.yml)
   email:
     mode: log                  # log | smtp
     from: payments@example.com

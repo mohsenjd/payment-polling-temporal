@@ -99,6 +99,8 @@ services:
       - "9093:9093"
     volumes:
       - ./ops/alertmanager:/etc/alertmanager:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # sends the Watchdog heartbeat to the app (on Linux too)
     depends_on:
       - mailpit
 

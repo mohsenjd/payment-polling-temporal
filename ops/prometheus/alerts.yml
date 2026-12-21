@@ -1,6 +1,15 @@
 groups:
   - name: payment-polling
     rules:
+      - alert: Watchdog
+        # Always firing, on purpose: the heartbeat of the alerting path. Alertmanager sends it to the app every minute
+        # (receiver "heartbeat"); when it stops arriving, the app emails on-call (README, "Watchdog"). It has no severity label:
+        # its own route sends it to the app, never to a person.
+        expr: vector(1)
+        annotations:
+          summary: "Alerting pipeline heartbeat (always firing)"
+          description: "If this stops reaching the app, Prometheus or Alertmanager is down and no other alert gets through."
+
       - alert: PaymentAppDown
         expr: up{job="payment-polling"} == 0
         for: 1m

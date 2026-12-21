@@ -345,6 +345,7 @@ scrapes them every 5 s:
 | `refunds_requested_total`, `refunds_finalized_total{status}`, `refund_time_to_final_seconds`, `refunds_pending`, `refunds_pending_oldest_age_seconds` | Refunds asked for, how they ended and how long they took; whether one is stuck |
 | `notifications_attempts_total{channel,outcome}` | Email and webhook delivery attempts, including failed ones that will be retried, and webhooks `held` because the merchant's endpoint is paused |
 | `webhook_endpoints_failing`, `webhook_endpoints_paused` | Merchants whose webhook endpoint has failed since it last accepted one, and those [paused](#webhook-endpoint-health) |
+| `watchdog_heartbeat_age_seconds` | Time since Alertmanager's last [Watchdog](#watchdog) heartbeat (about a minute at most while alerting works) |
 | `dead_letters_open{channel}`, `dead_letters_recorded_total`, `dead_letters_replays_total{outcome}` | Notifications that gave up, and what happened to them |
 | `psp_sync_pages_total`, `psp_sync_changes_total`, `psp_sync_signalled_total` | Bulk-mode feed activity |
 | `settlement_discrepancies_found_total{kind}`, `settlement_discrepancies_open`, `settlement_reconciled_through_seconds` | Settlement report: disagreements found (once each), those waiting for a person, and the end of the latest reconciled day (NaN until the first) |
@@ -373,6 +374,7 @@ Alert rules (`ops/prometheus/alerts.yml`, unit-tested in `alerts.test.yml` with 
 | `SettlementDiscrepancies` | a settlement discrepancy has been open for 5 min |
 | `SettlementNotReconciled` | yesterday's settlement report still isn't reconciled 6 h into today (the latest reconciled day ended over 30 h ago) |
 | `WebhookEndpointsPaused` | a merchant's webhook endpoint has been [paused](#webhook-endpoint-health) for 5 min: its webhooks are held |
+| `Watchdog` (no severity) | always: the heartbeat of the alerting path, sent to the app, never to a person ([Watchdog](#watchdog)) |
 | `WebhookSecretsUnreadable` (critical) | a merchant's webhook secret is encrypted with a key that isn't configured, or failed to decrypt while signing, for 2 min ([rotation](#rotating-the-encryption-key)) |
 
 ### Routing alerts
@@ -394,15 +396,43 @@ exact message on-call would get:
   hides `PaymentsExpiring`.
 - **Every message links** to the alert's [runbook](#runbook) entry and its panel on the Payments dashboard. Both
   addresses are at the top of `ops/alertmanager/templates/email.tmpl`; change them for your deployment.
-- **CI checks** the config with `amtool check-config`, that a critical alert pages and a warning (or an alert with
-  no severity) goes to the team, and that every rule is either critical or warning.
+- **CI checks** the config with `amtool check-config`, that a critical alert pages, a warning (or an alert with
+  no severity) goes to the team and `Watchdog` goes to the heartbeat, and that every other rule is either critical or
+  warning.
 - **Silence** an alert you are working on in the Alertmanager UI (or `amtool silence add alertname=…`), so it stops
   repeating; it comes back if it is still firing when the silence ends.
 
 For production: replace the email receivers with `pagerduty_configs` and `slack_configs`, keeping their keys in
-files mounted from a secret (`routing_key_file`, `api_url_file`); run two or more Alertmanagers as a cluster; and add
-an always-firing "watchdog" alert sent to a dead man's switch (e.g. Healthchecks.io), which pages if the alerts stop
-arriving, because nothing above can tell you that Prometheus or Alertmanager itself is down.
+files mounted from a secret (`routing_key_file`, `api_url_file`); run two or more Alertmanagers as a cluster; and send
+the [Watchdog](#watchdog) heartbeat to an outside dead man's switch as well (e.g. Healthchecks.io, or your pager's
+heartbeat feature).
+
+### Watchdog
+
+Nothing above can tell you that Prometheus or Alertmanager itself is down: they are what would tell you. So the
+`Watchdog` alert fires all the time (`expr: vector(1)`), and Alertmanager sends it every minute to the app, not to a
+person (receiver `heartbeat`, a webhook to `POST /api/watchdog/heartbeat` with the monitoring account). Each
+heartbeat proves the whole path works: Prometheus evaluating rules, Alertmanager routing, a notification delivered.
+
+When heartbeats stop for `demo.watchdog.silent-after` (5 min), the app emails `demo.watchdog.email` (the on-call
+address) itself, directly over SMTP: *[WATCHDOG] Alerts are not getting through*, with what to check. It sends one
+more email when they are back, *[WATCHDOG] Alerts get through again*, which also says that alerts fired meanwhile
+were not delivered.
+
+- **Armed by the first heartbeat.** Before any heartbeat has arrived, silence means "not set up here" (tests, a
+  laptop without Alertmanager), not "down", so nothing is sent.
+- **Once per silence.** The state is one row in Postgres (migration V18), locked while it is checked, so several app
+  instances send each email once. An email that fails to send is retried at the next check.
+- **Every minute, really.** Alertmanager resends only at a `group_interval` tick after `repeat_interval` has passed,
+  so the heartbeat route uses 30 s for both. With 1 min for both it would arrive every 2 minutes; a `silent-after`
+  close to that would then report silences that aren't there.
+- **What it doesn't cover:** the app being down at the same time, since the app is what notices. `PaymentAppDown`
+  pages for the app alone, but if the whole host goes, nothing does. That's why production also needs an outside
+  dead man's switch, which needs no part of this stack to raise the alarm.
+
+Try it: with the app running, wait for a heartbeat (`watchdog_heartbeat_age_seconds` on `/actuator/prometheus`), then
+`docker compose stop alertmanager`. About 5 minutes later Mailpit has the email; `docker compose start alertmanager`
+for the second one. To see it sooner, start the app with `--demo.watchdog.silent-after=2m`.
 
 ### Runbook
 
@@ -467,6 +497,13 @@ with what each side says; resolve each once you know which is right.
 #### SettlementNotReconciled
 Yesterday's report still isn't reconciled 6 hours into today: the report is late or the run failed. Check the
 provider, then run it again with `POST /api/admin/settlements/{date}/run`.
+
+#### Watchdog
+Never sent to a person: it's the heartbeat ([Watchdog](#watchdog)). If you got *[WATCHDOG] Alerts are not getting
+through*, check in this order: Prometheus is up and shows `Watchdog` firing (http://localhost:9090/alerts);
+Alertmanager is up and has it (http://localhost:9093); Alertmanager's log has no failed notifications for receiver
+`heartbeat` (wrong URL or password, the app unreachable). Until it's fixed, nothing else alerts: watch the dashboard.
+When it's back, look for anything that fired meanwhile.
 
 #### WebhookEndpointsPaused
 A merchant's webhook endpoint failed for 3 days and was [paused](#webhook-endpoint-health): its webhooks are held, not
@@ -1041,6 +1078,9 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   recorded as `REPLAY`, and a merchant redelivery arrives and resolves the dead letter; audit. Paging, filters,
   another merchant's events, test events, the shared test/redelivery budget (`429`), the ops view, who may call, retention and
   cleanup.
+- `WatchdogIntegrationTest`: no email before a first heartbeat; only the monitoring account (or ops) may send one,
+  and only a firing `Watchdog` alert counts; on a clock the test moves, quiet within 5 min, one email after it however
+  many checks follow, then one recovery email once the heartbeat is back.
 - `WebhookHealthIntegrationTest`: with the fake merchant down, two failed test webhooks make it FAILING; on a clock
   the test moves, nothing before 1 h, the first warning once, the second at 24 h, paused at 72 h with an email; a
   payment's webhook is then held (no retries, no dead letter); a successful test webhook resumes it and the next check
@@ -1115,6 +1155,7 @@ wait (2s): Temporal refuses a retry policy whose cap is below its first interval
 | `demo.polling.bulk.page-size`, `demo.settlement.page-size` | 1 to 1000; `demo.settlement.catch-up-days` 1 to 366 |
 | `demo.merchant.secret-encryption-key(s)`, `secret-encryption-key-id` | each key 32 bytes of base64, ids 1-32 of `A-Z a-z 0-9 - _`; the current id is one of them; more than one key needs the id ([rotation](#rotating-the-encryption-key)) |
 | `demo.webhook-deliveries.*` | retention and cleanup interval above 0; `on-demand-sends-per-minute` 1 to 600, `on-demand-burst` 1 to 100 |
+| `demo.watchdog.*` | `check-interval` above 0, `silent-after` longer than it; `email` an email address |
 | `demo.webhook-health.*` | `warn-after` and `check-interval` above 0, then `second-warning-after` longer than `warn-after`, `pause-after` longer than that; `min-failures` and `catch-up-batch` 1 to 1000 |
 | HTTP connect + read timeout (3 s + 10 s, in `CallTimeouts`) | below the activity timeout (15 s), so the client gives up first and the activity retries cleanly |
 

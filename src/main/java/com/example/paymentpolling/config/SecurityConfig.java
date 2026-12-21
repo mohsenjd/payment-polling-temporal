@@ -103,6 +103,8 @@ public class SecurityConfig {
                         .requestMatchers(EndpointRequest.to("prometheus")).hasAnyRole(METRICS, OPS)
                         .requestMatchers(EndpointRequest.toAnyEndpoint()).hasRole(OPS)
                         .requestMatchers("/api/admin/**").hasRole(OPS)
+                        // Alertmanager's heartbeat (WatchdogController), with the monitoring account
+                        .requestMatchers("/api/watchdog/**").hasAnyRole(METRICS, OPS)
                         .anyRequest().permitAll())
                 .addFilterBefore(new OpsLoginLimitFilter(opsLogins, addresses), BasicAuthenticationFilter.class)
                 .httpBasic(Customizer.withDefaults())

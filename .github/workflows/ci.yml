@@ -66,6 +66,7 @@ jobs:
           route page severity=critical alertname=PaymentAppDown
           route team severity=warning alertname=ProviderSlow
           route team alertname=SomethingWithoutSeverity
+          route heartbeat alertname=Watchdog
           # Every alert rule is critical or warning, so it lands on one of the two above.
           if grep -E 'severity:' ops/prometheus/alerts.yml | grep -vE 'severity: (critical|warning) '; then
             echo "::error::every alert needs severity critical or warning"; exit 1

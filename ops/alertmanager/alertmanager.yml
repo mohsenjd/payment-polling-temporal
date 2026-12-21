@@ -17,6 +17,12 @@ route:
   group_interval: 2m             # how soon a changed group (a new instance, a resolution) is sent again
   repeat_interval: 12h           # a warning still firing is repeated twice a day
   routes:
+    - matchers: [alertname="Watchdog"]   # the heartbeat: to the app every minute, never to a person
+      receiver: heartbeat
+      group_wait: 0s
+      group_interval: 30s        # Alertmanager resends only at a group_interval tick after repeat_interval has passed,
+      repeat_interval: 30s       # so 30s + 30s is a heartbeat every minute (1m + 1m would be every 2 minutes).
+                                 # The app's demo.watchdog.silent-after (5m) must stay well above it.
     - matchers: [severity="critical"]
       receiver: page
       repeat_interval: 1h        # a critical alert keeps paging until someone fixes it (or silences it)
@@ -24,7 +30,7 @@ route:
 inhibit_rules:
   # The app is down: every other alert is about the app, and their metrics vanished with it. Page once.
   - source_matchers: [alertname="PaymentAppDown"]
-    target_matchers: [alertname!="PaymentAppDown"]
+    target_matchers: [alertname!="PaymentAppDown", alertname!="Watchdog"]   # the heartbeat must keep going
   # Calls are failing: "calls are slow" adds nothing.
   - source_matchers: [alertname="ProviderErrorRateHigh"]
     target_matchers: [alertname="ProviderSlow"]
@@ -33,6 +39,15 @@ inhibit_rules:
     target_matchers: [alertname="PaymentsExpiring"]
 
 receivers:
+  - name: heartbeat              # the app's dead man's switch (README, "Watchdog"); production: also an outside one
+    webhook_configs:             # (e.g. Healthchecks.io), which still alerts if the app is down at the same time
+      - url: http://host.docker.internal:8080/api/watchdog/heartbeat   # the app runs on the host (or publishes 8080)
+        send_resolved: false
+        max_alerts: 1
+        http_config:
+          basic_auth:            # the app's monitoring account (demo.security.metrics), as Prometheus scrapes with
+            username: prometheus
+            password: metrics-change-me    # production: password_file, mounted from a secret
   - name: page                   # production: pagerduty_configs (routing_key_file) — wakes someone up
     email_configs:
       - to: oncall@payments.example.test
