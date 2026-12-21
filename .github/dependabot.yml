@@ -19,6 +19,10 @@ updates:
     directory: /
     schedule: {interval: weekly, day: monday}
     cooldown: {default-days: 3}
+    ignore:
+      # A new Java version (21 → 25) changes both stages and the compile target: done deliberately, not as a bump.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker-compose # Postgres, Temporal, Mailpit, Prometheus, Alertmanager, Grafana
     directory: /
@@ -27,6 +31,11 @@ updates:
     groups:
       compose-images:
         update-types: [minor, patch]
+    ignore:
+      # Major versions are migrations: Postgres can't read an older major's data volume without pg_upgrade, and
+      # Grafana, Prometheus or Temporal may change config and dashboards. Done deliberately, not as a bump.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /

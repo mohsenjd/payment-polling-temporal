@@ -242,7 +242,8 @@ isn't enough:
 - **Dependabot** (`.github/dependabot.yml`) proposes updates every Monday, each as a pull request that CI tests and
   scans: Maven dependencies (routine bumps in one pull request), the Dockerfile's base images, the compose services'
   images and the CI actions. New releases wait 3 days first. Security fixes come as soon as they are published.
-  Spring Boot 4 is never proposed: it is a migration, not a bump. The Trivy version in the CI commands is pinned by
+  Major versions of Spring Boot, the base images and the compose images are never proposed: Spring Boot 4, a new
+  Java, or a Postgres major (which can't read the old data volume without `pg_upgrade`) is a migration, not a bump. The Trivy version in the CI commands is pinned by
   hand.
 
 ## Access
