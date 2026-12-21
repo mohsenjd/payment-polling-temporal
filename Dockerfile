@@ -3,7 +3,7 @@
 # (or docker compose --profile app up -d --build; README, "Running in a container")
 
 # --- build: compile and package with the Maven wrapper, tests are CI's job ---------------------------------------
-FROM eclipse-temurin:21-jdk-alpine AS build
+FROM eclipse-temurin:25-jdk-alpine AS build
 WORKDIR /src
 COPY mvnw pom.xml ./
 COPY .mvn .mvn
@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -ntp -q -DskipTests package \
  && java -Djarmode=tools -jar target/payment-polling-temporal-*.jar extract --layers --launcher --destination /extracted
 
 # --- run: JRE only, no build tools, no shell needed by the app -----------------------------------------------------
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 # The base image lags Alpine's security fixes (openssl, busybox, ...): take them at build time. gnupg (and the sqlite
 # it pulls in) and fonts are not needed to run a headless server: fewer packages, fewer findings.
 RUN apk upgrade --no-cache && apk del --no-cache gnupg fontconfig ttf-dejavu \
