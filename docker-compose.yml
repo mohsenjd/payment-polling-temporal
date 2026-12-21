@@ -55,7 +55,7 @@ services:
       retries: 30
 
   temporal:
-    image: temporalio/temporal:1.10.1
+    image: temporalio/temporal:1.11.0
     command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/data/temporal.db"]
     user: root   # so the dev server can write its database to the named volume
     ports:
@@ -73,7 +73,7 @@ services:
       org.springframework.boot.readiness-check.tcp.connect-timeout: 2s
 
   mailpit:
-    image: axllent/mailpit:v1.27.0
+    image: axllent/mailpit:v1.35.1
     environment:
       MP_API_CORS: "http://localhost:8080"   # lets the demo page (/demo.html) show the customer's email
     ports:
@@ -81,7 +81,7 @@ services:
       - "8025:8025"
 
   prometheus:
-    image: prom/prometheus:v3.15.1
+    image: prom/prometheus:v3.17.0
     command: ["--config.file=/etc/prometheus/prometheus.yml"]
     ports:
       - "9090:9090"
@@ -93,7 +93,7 @@ services:
       - alertmanager
 
   alertmanager:
-    image: prom/alertmanager:v0.31.0
+    image: prom/alertmanager:v0.35.1
     command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
     ports:
       - "9093:9093"
