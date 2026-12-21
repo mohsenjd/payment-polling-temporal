@@ -1,0 +1,37 @@
+# Keeps dependencies, base images and CI actions current: Dependabot opens a pull request per group each week, and CI
+# (build, tests, image scan) runs on it like on any other. Security fixes come as soon as they are published.
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: /
+    schedule: {interval: weekly, day: monday}
+    cooldown: {default-days: 3}       # let a new release settle (and be pulled if broken) before proposing it
+    open-pull-requests-limit: 5
+    groups:
+      maven-minor-and-patch:          # one pull request for the routine bumps
+        update-types: [minor, patch]
+    ignore:
+      # Spring Boot 4 (Jackson 3, Framework 7) is a migration, not a bump: done deliberately (README, "Before production").
+      - dependency-name: org.springframework.boot:spring-boot-starter-parent
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: docker         # the Dockerfile's JDK and JRE base images
+    directory: /
+    schedule: {interval: weekly, day: monday}
+    cooldown: {default-days: 3}
+
+  - package-ecosystem: docker-compose # Postgres, Temporal, Mailpit, Prometheus, Alertmanager, Grafana
+    directory: /
+    schedule: {interval: weekly, day: monday}
+    cooldown: {default-days: 3}
+    groups:
+      compose-images:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly, day: monday}
+    cooldown: {default-days: 3}
+    groups:
+      actions:
+        update-types: [minor, patch, major]

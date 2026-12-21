@@ -232,6 +232,19 @@ Findings are handled like this:
     Spring Framework 7.
   - Two busybox issues that Alpine hasn't fixed yet.
 
+**Staying patched.** New vulnerabilities are published against images that haven't changed, so a scan at build time
+isn't enough:
+
+- **Weekly rescan.** `.github/workflows/image-scan.yml` rebuilds the image from `main` every Monday, without the layer
+  cache (fresh base image, fresh Alpine fixes), and scans it with that day's database. A failure is emailed like any
+  failed run; it also fails when an accepted finding in `.trivyignore.yaml` expires. *Run workflow* in the Actions tab
+  scans on demand.
+- **Dependabot** (`.github/dependabot.yml`) proposes updates every Monday, each as a pull request that CI tests and
+  scans: Maven dependencies (routine bumps in one pull request), the Dockerfile's base images, the compose services'
+  images and the CI actions. New releases wait 3 days first. Security fixes come as soon as they are published.
+  Spring Boot 4 is never proposed: it is a migration, not a bump. The Trivy version in the CI commands is pinned by
+  hand.
+
 ## Access
 
 **Merchants** call the payment API (`/api/payments/**`), and read their [audit trail](#audit-trail) (`/api/audit`), [statements](#merchant-statements) (`/api/statements/{date}`) and [webhook settings and deliveries](#webhook-settings) (`/api/webhook`, [log](#webhook-delivery-log)), with `Authorization: Bearer <api key>`. The merchant is the
@@ -921,7 +934,7 @@ curl -s -u ops:ops-change-me localhost:8080/api/admin/statements/m_123/2026-12-1
 
 CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull request:
 `./mvnw verify` (all tests below, with Testcontainers on the runner's Docker); the container image, scanned and
-started ([Running in a container](#running-in-a-container)); and
+started ([Running in a container](#running-in-a-container)), which is also rebuilt and rescanned every Monday; and
 `promtool check config` plus `promtool test rules ops/prometheus/alerts.test.yml`, which feeds made-up
 metrics to each alert and checks that it fires when it should, with the expected text. To run those locally:
 
@@ -1135,9 +1148,9 @@ In production mode `/demo.html`, `/fake-psp/**` and `/fake-merchant/**` also ans
 ### Before production
 
 - Start with `demo.production=true` ([production mode](#production-mode)): the app then refuses to start on any demo setting.
-- Push the image to your registry from CI, tagged with the commit and signed (e.g. cosign). Deploy it by digest, and
-  rescan it on a schedule as well as on build: new CVEs appear in images that haven't changed. Upgrade to Spring Boot 4
-  to drop the `pom.xml` version overrides and the accepted Spring MVC findings.
+- Push the image to your registry from CI, tagged with the commit and signed (e.g. cosign), and deploy it by digest.
+  Also rescan what is actually deployed, not only `main` (the weekly scan). Upgrade to Spring Boot 4 to drop the
+  `pom.xml` version overrides and the accepted Spring MVC findings.
 - Run Temporal as a proper cluster (or Temporal Cloud) instead of the dev server.
 - Use realistic polling values, e.g. initial 10s, max 10m, timeout 24h–72h depending on the payment method.
 - Size the reconciliation window to how late your provider can settle (often days).
