@@ -19,7 +19,7 @@
 
     <properties>
         <java.version>21</java.version>
-        <temporal.version>1.41.1</temporal.version>
+        <temporal.version>1.42.0</temporal.version>
         <!-- Patched versions over the ones Spring Boot 3.5.16 (its last open-source release) manages: each fixes a
              HIGH or CRITICAL issue the image scan found (CI, "Container image"). Remove an override once a Boot
              upgrade brings that version or newer. -->
