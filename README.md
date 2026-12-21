@@ -940,8 +940,9 @@ started ([Running in a container](#running-in-a-container)), which is also rebui
 metrics to each alert and checks that it fires when it should, with the expected text. To run those locally:
 
 ```bash
+PROM=$(grep -oE 'prom/prometheus:[^ #]+' docker-compose.yml)   # the same image as compose, as CI does
 docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus --entrypoint /bin/sh \
-  prom/prometheus:v3.15.1 -c 'promtool check config prometheus.yml && promtool test rules alerts.test.yml'
+  "$PROM" -c 'promtool check config prometheus.yml && promtool test rules alerts.test.yml'
 ```
 
 ```bash

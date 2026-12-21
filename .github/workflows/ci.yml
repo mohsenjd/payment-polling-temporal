@@ -43,17 +43,24 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      # Same image as docker-compose.yml, so CI checks with the promtool that will load the rules.
+      # The images come from docker-compose.yml, so CI checks with the promtool and amtool that will load the config,
+      # and a Dependabot bump of either is tested here too.
+      - name: Read the Prometheus and Alertmanager images from docker-compose.yml
+        run: |
+          image() { grep -oE "image: *$1:[^ #]+" docker-compose.yml | head -1 | sed -E 's/image: *//'; }
+          echo "PROMETHEUS_IMAGE=$(image prom/prometheus)" >> "$GITHUB_ENV"
+          echo "ALERTMANAGER_IMAGE=$(image prom/alertmanager)" >> "$GITHUB_ENV"
+          image prom/prometheus; image prom/alertmanager
       - name: promtool check config, then unit-test the alerts
         run: |
           docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus \
-            --entrypoint /bin/sh prom/prometheus:v3.15.1 -c \
+            --entrypoint /bin/sh "${PROMETHEUS_IMAGE:?}" -c \
             'promtool check config prometheus.yml && promtool test rules alerts.test.yml'
-      # Same Alertmanager image as docker-compose.yml: the config loads, and alerts reach the right people.
+      # The config loads, and alerts reach the right people.
       - name: amtool check-config, then test routing
         run: |
           am() { docker run --rm -v "$PWD/ops/alertmanager:/etc/alertmanager:ro" --entrypoint /bin/amtool \
-                   prom/alertmanager:v0.31.0 "$@"; }
+                   "${ALERTMANAGER_IMAGE:?}" "$@"; }
           am check-config /etc/alertmanager/alertmanager.yml
           route() { am config routes test --config.file=/etc/alertmanager/alertmanager.yml --verify.receivers="$@"; }
           route page severity=critical alertname=PaymentAppDown
