@@ -19,9 +19,11 @@ import org.springframework.web.server.ResponseStatusException;
 public class WatchdogController {
 
     private final WatchdogService watchdog;
+    private final ExternalPing externalPing;
 
-    public WatchdogController(WatchdogService watchdog) {
+    public WatchdogController(WatchdogService watchdog, ExternalPing externalPing) {
         this.watchdog = watchdog;
+        this.externalPing = externalPing;
     }
 
     @PostMapping("/heartbeat")
@@ -30,6 +32,7 @@ public class WatchdogController {
             if ("Watchdog".equals(alert.path("labels").path("alertname").asText())
                     && "firing".equals(alert.path("status").asText())) {
                 watchdog.heartbeat(Instant.now());
+                externalPing.ping();
                 return ResponseEntity.noContent().build();
             }
         }

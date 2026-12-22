@@ -404,8 +404,7 @@ exact message on-call would get:
 
 For production: replace the email receivers with `pagerduty_configs` and `slack_configs`, keeping their keys in
 files mounted from a secret (`routing_key_file`, `api_url_file`); run two or more Alertmanagers as a cluster; and send
-the [Watchdog](#watchdog) heartbeat to an outside dead man's switch as well (e.g. Healthchecks.io, or your pager's
-heartbeat feature).
+the [Watchdog](#watchdog) heartbeat to an outside dead man's switch as well (`WATCHDOG_PING_URL`).
 
 ### Watchdog
 
@@ -426,9 +425,13 @@ were not delivered.
 - **Every minute, really.** Alertmanager resends only at a `group_interval` tick after `repeat_interval` has passed,
   so the heartbeat route uses 30 s for both. With 1 min for both it would arrive every 2 minutes; a `silent-after`
   close to that would then report silences that aren't there.
-- **What it doesn't cover:** the app being down at the same time, since the app is what notices. `PaymentAppDown`
-  pages for the app alone, but if the whole host goes, nothing does. That's why production also needs an outside
-  dead man's switch, which needs no part of this stack to raise the alarm.
+- **An outside dead man's switch.** The app's own email can't cover the app being down at the same time, since the
+  app is what notices; and if the whole host goes, nothing does. So set `demo.watchdog.external-ping-url`
+  (environment: `WATCHDOG_PING_URL`) to a check-in URL from an outside service (Healthchecks.io, or your pager's
+  heartbeat feature, set to expect a ping every minute with a few minutes' grace). Each heartbeat is then also sent
+  there with a GET, so the outside service raises the alarm when pings stop, whatever the cause. Empty (the default)
+  is off. It must be https (the URL is the secret), except for localhost; it is never logged beyond its host; a
+  failing ping never fails a heartbeat and is counted in `watchdog_external_pings_total{result=ok|failed}`.
 
 Try it: with the app running, wait for a heartbeat (`watchdog_heartbeat_age_seconds` on `/actuator/prometheus`), then
 `docker compose stop alertmanager`. About 5 minutes later Mailpit has the email; `docker compose start alertmanager`
@@ -1081,6 +1084,8 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
 - `WatchdogIntegrationTest`: no email before a first heartbeat; only the monitoring account (or ops) may send one,
   and only a firing `Watchdog` alert counts; on a clock the test moves, quiet within 5 min, one email after it however
   many checks follow, then one recovery email once the heartbeat is back.
+- `ExternalPingTest`: each heartbeat is forwarded to the outside URL once; a failing or unreachable service is counted and
+  never throws; nothing is sent when no URL is set.
 - `WebhookHealthIntegrationTest`: with the fake merchant down, two failed test webhooks make it FAILING; on a clock
   the test moves, nothing before 1 h, the first warning once, the second at 24 h, paused at 72 h with an email; a
   payment's webhook is then held (no retries, no dead letter); a successful test webhook resumes it and the next check
@@ -1155,7 +1160,7 @@ wait (2s): Temporal refuses a retry policy whose cap is below its first interval
 | `demo.polling.bulk.page-size`, `demo.settlement.page-size` | 1 to 1000; `demo.settlement.catch-up-days` 1 to 366 |
 | `demo.merchant.secret-encryption-key(s)`, `secret-encryption-key-id` | each key 32 bytes of base64, ids 1-32 of `A-Z a-z 0-9 - _`; the current id is one of them; more than one key needs the id ([rotation](#rotating-the-encryption-key)) |
 | `demo.webhook-deliveries.*` | retention and cleanup interval above 0; `on-demand-sends-per-minute` 1 to 600, `on-demand-burst` 1 to 100 |
-| `demo.watchdog.*` | `check-interval` above 0, `silent-after` longer than it; `email` an email address |
+| `demo.watchdog.*` | `check-interval` above 0, `silent-after` longer than it; `email` an email address; `external-ping-url` empty, https, or http on localhost |
 | `demo.webhook-health.*` | `warn-after` and `check-interval` above 0, then `second-warning-after` longer than `warn-after`, `pause-after` longer than that; `min-failures` and `catch-up-batch` 1 to 1000 |
 | HTTP connect + read timeout (3 s + 10 s, in `CallTimeouts`) | below the activity timeout (15 s), so the client gives up first and the activity retries cleanly |
 
