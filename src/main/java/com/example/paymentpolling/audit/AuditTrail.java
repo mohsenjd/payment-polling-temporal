@@ -1,8 +1,8 @@
 package com.example.paymentpolling.audit;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -145,7 +145,7 @@ public class AuditTrail {
     private String toJson(Map<String, Object> details) {
         try {
             return json.writeValueAsString(details);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException("Audit details must be JSON-serializable", e);
         }
     }
@@ -157,7 +157,7 @@ public class AuditTrail {
                     AuditAction.valueOf(rs.getString("action")), rs.getString("merchant_id"),
                     rs.getObject("payment_id", UUID.class), rs.getObject("refund_id", UUID.class),
                     rs.getString("subject_id"), json.readValue(rs.getString("details"), MAP));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new SQLException("Unreadable audit details for event " + rs.getString("id"), e);
         }
     }

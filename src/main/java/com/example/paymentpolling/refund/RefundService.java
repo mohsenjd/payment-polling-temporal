@@ -182,7 +182,7 @@ public class RefundService {
         }
         BigDecimal amount = requested == null ? left : validAmount(requested, payment.getCurrency());
         if (amount.compareTo(left) > 0) {
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "At most " + left.toPlainString() + " "
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "At most " + left.toPlainString() + " "
                     + payment.getCurrency() + " can still be refunded (paid " + payment.getAmount().toPlainString()
                     + ", refunded or pending " + committed.toPlainString() + ")");
         }

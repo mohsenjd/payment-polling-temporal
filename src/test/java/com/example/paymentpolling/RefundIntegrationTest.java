@@ -22,7 +22,8 @@ import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -32,6 +33,7 @@ import org.springframework.web.client.HttpClientErrorException;
 
 /** Refunds over real HTTP: API → refund workflow → fake provider → Postgres → customer email + merchant webhook. */
 @Import(TestcontainersConfiguration.class)
+@AutoConfigureTestRestTemplate
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT, properties = {
         "server.port=18084",
         "spring.temporal.test-server.enabled=true",
@@ -95,7 +97,7 @@ class RefundIntegrationTest {
         assertThat(refund(payment, Map.of("amount", new BigDecimal("12.50"))).getStatusCode()).isEqualTo(HttpStatus.CREATED);
 
         var tooMuch = refund(payment, Map.of("amount", new BigDecimal("7.51")));
-        assertThat(tooMuch.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(tooMuch.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
         assertThat((String) tooMuch.getBody().get("detail")).startsWith("At most 7.50 EUR can still be refunded");
 
         assertThat(refund(payment, Map.of("amount", new BigDecimal("7.50"))).getStatusCode()).isEqualTo(HttpStatus.CREATED);
@@ -136,7 +138,7 @@ class RefundIntegrationTest {
         assertThat(refunds.findByPaymentIdOrderByCreatedAt(payment)).hasSize(1);
 
         assertThat(refundWithKey(payment, Map.of("amount", 6), "refund-attempt-1").getStatusCode())
-                .isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+                .isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
     }
 
     @Test
@@ -196,7 +198,7 @@ class RefundIntegrationTest {
 
         var refused = org.assertj.core.api.Assertions.catchThrowableOfType(HttpClientErrorException.class,
                 () -> psp.createRefund(ref, UUID.randomUUID(), new BigDecimal("0.01"), "EUR"));
-        assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
         assertThat(refused.getResponseBodyAsString()).isEqualTo("amount_exceeds_refundable");
     }
 

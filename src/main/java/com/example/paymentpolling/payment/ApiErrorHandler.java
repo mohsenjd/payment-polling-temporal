@@ -35,7 +35,7 @@ class ApiErrorHandler {
     /** 422 as in the IETF Idempotency-Key draft: the key is fine, but it belongs to another request. */
     @ExceptionHandler(PaymentService.IdempotencyKeyReusedException.class)
     ProblemDetail keyReused(PaymentService.IdempotencyKeyReusedException e) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY,
+        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT,
                 e.getMessage() + ". Use a new key for a new payment.");
     }
 
@@ -46,7 +46,7 @@ class ApiErrorHandler {
 
     @ExceptionHandler(com.example.paymentpolling.refund.RefundService.IdempotencyKeyReusedException.class)
     ProblemDetail refundKeyReused(com.example.paymentpolling.refund.RefundService.IdempotencyKeyReusedException e) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage() + ". Use a new key for a new refund.");
+        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, e.getMessage() + ". Use a new key for a new refund.");
     }
 
     @ExceptionHandler({com.example.paymentpolling.merchant.MerchantKeyService.UnknownMerchantException.class,

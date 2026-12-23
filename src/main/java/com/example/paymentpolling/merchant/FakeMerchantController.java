@@ -2,8 +2,8 @@ package com.example.paymentpolling.merchant;
 
 import com.example.paymentpolling.notification.WebhookSecrets;
 import com.example.paymentpolling.notification.WebhookSignature;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +43,7 @@ public class FakeMerchantController {
 
     @PostMapping("/webhook")
     public ResponseEntity<String> receive(@RequestHeader(value = WebhookSignature.HEADER, required = false) String signature,
-                                          @RequestBody String rawBody) throws JsonProcessingException {
+                                          @RequestBody String rawBody) throws JacksonException {
         // Verify over the raw bytes as received, before trusting anything in them. The merchant id only picks which
         // of our secrets to check with; a real merchant has just its own.
         MerchantNotification event = json.readValue(rawBody, MerchantNotification.class);

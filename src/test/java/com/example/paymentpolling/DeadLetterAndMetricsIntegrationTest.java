@@ -20,9 +20,10 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
+import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 
@@ -31,7 +32,8 @@ import org.springframework.http.HttpStatus;
  * merchant back → replay through the admin API → delivered exactly once. Then checks the metrics endpoint.
  */
 @Import(TestcontainersConfiguration.class)
-@AutoConfigureObservability(tracing = false) // Spring Boot disables metrics export in tests unless asked
+@AutoConfigureMetrics // Spring Boot disables metrics export in tests unless asked
+@AutoConfigureTestRestTemplate
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT, properties = {
         "server.port=18082",
         "spring.temporal.test-server.enabled=true",
@@ -177,7 +179,7 @@ class DeadLetterAndMetricsIntegrationTest {
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
                 assertThat(payments.findById(id).orElseThrow().getStatus()).isEqualTo(PaymentStatus.SUCCEEDED));
 
-        var dashboard = new com.fasterxml.jackson.databind.ObjectMapper()
+        var dashboard = new tools.jackson.databind.ObjectMapper()
                 .readTree(java.nio.file.Path.of("ops/grafana/dashboards/payments.json").toFile());
         var queried = new java.util.TreeSet<String>();
         for (var panel : dashboard.get("panels")) {

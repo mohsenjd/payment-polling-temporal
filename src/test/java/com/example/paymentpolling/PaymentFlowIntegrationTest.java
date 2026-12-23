@@ -17,7 +17,8 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 
@@ -27,6 +28,7 @@ import org.springframework.http.HttpStatus;
  * The fake provider settles instantly and never errors, so outcomes are deterministic.
  */
 @Import(TestcontainersConfiguration.class)
+@AutoConfigureTestRestTemplate
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT, properties = {
         "server.port=18080",
         "spring.temporal.test-server.enabled=true",
@@ -48,7 +50,7 @@ class PaymentFlowIntegrationTest {
     @Autowired PaymentRepository payments;
     @Autowired FakeMerchantController merchant;
     @Autowired WebhookSecrets secrets;
-    @Autowired com.fasterxml.jackson.databind.ObjectMapper json;
+    @Autowired tools.jackson.databind.ObjectMapper json;
     @Autowired org.springframework.jdbc.core.simple.JdbcClient jdbc;
 
     @Test
@@ -327,7 +329,7 @@ class PaymentFlowIntegrationTest {
         var retry = postWithKey(request("25", "eur", null), key); // same payment, written differently
 
         assertThat(first.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat(first.getHeaders().containsKey("Idempotent-Replayed")).isFalse();
+        assertThat(first.getHeaders().getFirst("Idempotent-Replayed")).isNull();
         assertThat(retry.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(retry.getHeaders().getFirst("Idempotent-Replayed")).isEqualTo("true");
         assertThat(retry.getBody().get("id")).isEqualTo(first.getBody().get("id"));
@@ -340,7 +342,7 @@ class PaymentFlowIntegrationTest {
         postWithKey(request("25.00", "EUR", null), key);
 
         var res = postWithKey(request("30.00", "EUR", null), key);
-        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_CONTENT);
         assertThat(paymentsWithKey(key)).isEqualTo(1);
     }
 

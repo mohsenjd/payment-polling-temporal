@@ -6,9 +6,10 @@ import java.math.BigDecimal;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
+import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -16,7 +17,8 @@ import org.springframework.http.ResponseEntity;
 
 /** Who may call what: the ops surface needs the right account; the merchant API and probes stay open. */
 @Import(TestcontainersConfiguration.class)
-@AutoConfigureObservability(tracing = false) // so /actuator/prometheus exists in a test
+@AutoConfigureMetrics // so /actuator/prometheus exists in a test
+@AutoConfigureTestRestTemplate
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.temporal.test-server.enabled=true",
         "demo.psp.fake-error-rate=0",

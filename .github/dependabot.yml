@@ -11,7 +11,7 @@ updates:
       maven-minor-and-patch:          # one pull request for the routine bumps
         update-types: [minor, patch]
     ignore:
-      # Spring Boot 4 (Jackson 3, Framework 7) is a migration, not a bump: done deliberately (README, "Before production").
+      # A new Spring Boot major (Jackson, Framework) is a migration, not a bump: done deliberately.
       - dependency-name: org.springframework.boot:spring-boot-starter-parent
         update-types: ["version-update:semver-major"]
 

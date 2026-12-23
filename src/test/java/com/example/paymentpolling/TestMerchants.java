@@ -1,7 +1,7 @@
 package com.example.paymentpolling;
 
-import org.springframework.boot.test.web.client.TestRestTemplate;
-import org.springframework.boot.web.client.RestTemplateBuilder;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.boot.restclient.RestTemplateBuilder;
 
 /** HTTP clients that call the payment API as a test merchant (seeded by db/migration/V1000__test_merchants.sql). */
 public final class TestMerchants {

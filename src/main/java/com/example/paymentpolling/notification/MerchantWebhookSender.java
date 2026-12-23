@@ -1,8 +1,8 @@
 package com.example.paymentpolling.notification;
 
 import com.example.paymentpolling.merchant.MerchantNotification;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import java.io.UncheckedIOException;
 import java.net.UnknownHostException;
 import java.time.Duration;
@@ -199,7 +199,7 @@ public class MerchantWebhookSender {
         String body;
         try {
             body = json.writeValueAsString(event);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException(e);
         }
         return http.post().uri(url)

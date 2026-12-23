@@ -6,7 +6,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -61,7 +61,7 @@ class CheckedDnsResolverTest {
             CallbackUrlPolicy allowAll = mock(CallbackUrlPolicy.class);
             when(allowAll.problem(anyString())).thenReturn(Optional.empty());
             InetAddress[] loopback = {InetAddress.getLoopbackAddress()};
-            var sender = new MerchantWebhookSender(RestClient.builder(), new ObjectMapper().findAndRegisterModules(), allowAll,
+            var sender = new MerchantWebhookSender(RestClient.builder(), new ObjectMapper(), allowAll,
                     new WebhookSecrets(new WebhookSecrets.Properties("secret", null)), null, null,
                     "http://trusted.test:" + port + "/hook", host -> loopback);
             var event = new MerchantNotification("e-1", "webhook.test", null, "m_1", null, null, "TEST", null, Instant.now());

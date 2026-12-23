@@ -222,9 +222,9 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivyigno
 
 Findings are handled like this:
 
-- **Patched dependency versions.** Where Spring Boot 3.5.16 manages a vulnerable version, the `pom.xml` overrides it
-  with a patched one: Tomcat, Jackson, the Postgres driver, HttpCore and Guava. Remove each override once a Boot
-  upgrade brings that version or newer.
+- **Patched dependency versions.** Where Spring Boot 4.2.1 manages a vulnerable version, the `pom.xml` overrides it
+  with a patched one (today only Guava, which Temporal's SDK brings). Remove each override once a Boot upgrade
+  brings that version or newer.
 - **Alpine fixes.** The image takes Alpine's security fixes at build time (`apk upgrade`).
 - **Accepted findings.** What can't be fixed yet is listed in `.trivyignore.yaml`, each entry with why it doesn't
   apply here and an expiry date that makes CI fail again:
@@ -242,7 +242,7 @@ isn't enough:
 - **Dependabot** (`.github/dependabot.yml`) proposes updates every Monday, each as a pull request that CI tests and
   scans: Maven dependencies (routine bumps in one pull request), the Dockerfile's base images, the compose services'
   images and the CI actions. New releases wait 3 days first. Security fixes come as soon as they are published.
-  Major versions of Spring Boot, the base images and the compose images are never proposed: Spring Boot 4, a new
+  Major versions of Spring Boot, the base images and the compose images are never proposed: Spring Boot 5, a new
   Java, or a Postgres major (which can't read the old data volume without `pg_upgrade`) is a migration, not a bump. The Trivy version in the CI commands is pinned by
   hand.
 
@@ -1197,8 +1197,7 @@ In production mode `/demo.html`, `/fake-psp/**` and `/fake-merchant/**` also ans
 
 - Start with `demo.production=true` ([production mode](#production-mode)): the app then refuses to start on any demo setting.
 - Push the image to your registry from CI, tagged with the commit and signed (e.g. cosign), and deploy it by digest.
-  Also rescan what is actually deployed, not only `main` (the weekly scan). Upgrade to Spring Boot 4 to drop the
-  `pom.xml` version overrides and the accepted Spring MVC findings.
+  Also rescan what is actually deployed, not only `main` (the weekly scan).
 - Run Temporal as a proper cluster (or Temporal Cloud) instead of the dev server.
 - Use realistic polling values, e.g. initial 10s, max 10m, timeout 24h–72h depending on the payment method.
 - Size the reconciliation window to how late your provider can settle (often days).

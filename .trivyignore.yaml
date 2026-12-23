@@ -1,14 +1,5 @@
 # Accepted findings of the image scan (CI, "Container image"), each with why it doesn't apply and when to look again.
-# Fixed only in Spring Framework 7 (Spring Boot 4); Spring Boot 3.5 / Framework 6.2 get no open-source fix.
 vulnerabilities:
-  - id: CVE-2026-47884
-    paths: ["app/BOOT-INF/lib/spring-webmvc-6.2.19.jar"]
-    statement: XsltView only; the app renders no views (REST + static files), no XsltView or view resolver is configured.
-    expired_at: 2027-03-31
-  - id: CVE-2026-47890
-    paths: ["app/BOOT-INF/lib/spring-webmvc-6.2.19.jar"]
-    statement: Server-Sent Events rendered through views; the app has no SSE endpoints and no views.
-    expired_at: 2027-03-31
   # busybox: Alpine 3.24 has no fixed package yet (the Dockerfile's apk upgrade takes it once there is one). The image's
   # only use of busybox is the HEALTHCHECK's `wget` of http://127.0.0.1 and /bin/sh for it; no outside input reaches either.
   - id: CVE-2026-124747
