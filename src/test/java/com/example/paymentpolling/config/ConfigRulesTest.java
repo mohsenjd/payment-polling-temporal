@@ -22,7 +22,7 @@ class ConfigRulesTest {
     @Configuration
     @EnableConfigurationProperties({NotificationProperties.class, PollingProperties.class, ReconciliationProperties.class,
             SettlementProperties.class, WebhookDeliveryProperties.class, WebhookHealthProperties.class,
-            WatchdogProperties.class})
+            WatchdogProperties.class, ApiKeyExpiryProperties.class})
     static class Props {
     }
 
@@ -65,6 +65,8 @@ class ConfigRulesTest {
             "demo.watchdog.silent-after | 30s | demo.watchdog.silent-after (30s) must be longer than demo.watchdog.check-interval (30s): a silence must be noticed",
             "demo.watchdog.email | nobody | demo.watchdog.email (nobody) must be an email address",
             "demo.watchdog.external-ping-url | http://hc.example.com/abc | demo.watchdog.external-ping-url must be an https URL",
+            "demo.api-key-expiry.unused-after | 2h | demo.api-key-expiry.unused-after (2h) must be 0 (off) or at least 1 day",
+            "demo.api-key-expiry.check-interval | 0s | demo.api-key-expiry.check-interval (0s) must be greater than 0",
             "demo.webhook-health.warn-after | 0s | demo.webhook-health.warn-after (0s) must be greater than 0",
             "demo.webhook-health.second-warning-after | 30m | demo.webhook-health.second-warning-after (30m) must be longer than demo.webhook-health.warn-after (1h)",
             "demo.webhook-health.pause-after | 12h | demo.webhook-health.pause-after (12h) must be longer than demo.webhook-health.second-warning-after (24h)",

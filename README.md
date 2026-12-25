@@ -1059,6 +1059,9 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   its chargeback id, the payment and the list show the chargeback, refunds are `409` for the merchant and support,
   `refundable` is 0, the merchant's audit trail has it by `"provider"`; a re-run records and sends nothing new; a
   webhook that gives up is dead-lettered with its chargeback and replayed through the admin API.
+- `ApiKeyExpiryIntegrationTest`: with `unused-after=30d`, a key unused for 100 days and one never used (created 100
+  days ago) are revoked by `system` with an audit event each, a key used 10 days ago stays, and a merchant's last
+  key stays however old; a second run does nothing.
 - `ConfigRulesTest`: the shipped `application.yml` binds; each setting that can't work (one bad value at a time)
   stops startup with a message naming the setting, its value and the rule; the HTTP timeouts stay below the
   activity timeout.
@@ -1161,6 +1164,7 @@ wait (2s): Temporal refuses a retry policy whose cap is below its first interval
 | `demo.merchant.secret-encryption-key(s)`, `secret-encryption-key-id` | each key 32 bytes of base64, ids 1-32 of `A-Z a-z 0-9 - _`; the current id is one of them; more than one key needs the id ([rotation](#rotating-the-encryption-key)) |
 | `demo.webhook-deliveries.*` | retention and cleanup interval above 0; `on-demand-sends-per-minute` 1 to 600, `on-demand-burst` 1 to 100 |
 | `demo.watchdog.*` | `check-interval` above 0, `silent-after` longer than it; `email` an email address; `external-ping-url` empty, https, or http on localhost |
+| `demo.api-key-expiry.*` | `check-interval` above 0; `unused-after` 0 (off, the default) or at least 1 day |
 | `demo.webhook-health.*` | `warn-after` and `check-interval` above 0, then `second-warning-after` longer than `warn-after`, `pause-after` longer than that; `min-failures` and `catch-up-batch` 1 to 1000 |
 | HTTP connect + read timeout (3 s + 10 s, in `CallTimeouts`) | below the activity timeout (15 s), so the client gives up first and the activity retries cleanly |
 
@@ -1209,7 +1213,7 @@ In production mode `/demo.html`, `/fake-psp/**` and `/fake-merchant/**` also ans
 - Set `demo.merchant.secret-encryption-key(s)` from a secret manager (or encrypt webhook secrets with a KMS), and rotate it on a schedule and whenever someone with access leaves ([how](#rotating-the-encryption-key)).
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) with MFA, and per-person accounts so the audit trail names a person, not `ops`.
 - Run the app as a database user that may only `INSERT` and `SELECT` on `audit_events` (the table's owner could drop its triggers), ship events to long-term storage, and decide how long to keep them.
-- Let merchants create and rotate their own API keys from a dashboard (today ops do it through the admin API), and expire keys that haven't been used for months.
+- Let merchants create and rotate their own API keys from a dashboard (today ops do it through the admin API). Keys that haven't been used for months can be revoked automatically: set `demo.api-key-expiry.unused-after` (e.g. `90d`, off by default). A key never used counts from its creation, each revocation is audited as `system`, and a merchant's last working key is never revoked this way (it is logged instead); `merchant_api_keys_expired_total` counts them.
 - The rate limit is per app instance: with N instances a merchant gets up to N times its limit. Share it through Redis or enforce it at the API gateway. The same goes for the per-address limit on failed authentications; also limit at the gateway or WAF, which sees addresses before they reach any app instance, and set `trusted-proxies` to your load balancer's addresses. The limit on wrong ops passwords is per instance too.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start. Refunding from a reconciliation needed no version: it only adds a signal and code after the wait, so a waiting case's history replays unchanged.
 - Raise `unknown-reference-limit` if your provider's reads can lag right after a create (a fresh reference may 404 briefly).

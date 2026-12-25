@@ -77,6 +77,9 @@ demo:
     check-interval: 30s
     email: oncall@payments.example.test    # who is told: the "page" receiver's address (ops/alertmanager/alertmanager.yml)
     external-ping-url: ${WATCHDOG_PING_URL:}   # optional: every heartbeat is also sent here (an outside dead man's switch); empty: off
+  api-key-expiry:            # revoke API keys nobody uses (a merchant's last working key is never revoked)
+    unused-after: 0s           # 0: off; otherwise at least 1d, e.g. 90d
+    check-interval: 1h
   email:
     mode: log                  # log | smtp
     from: payments@example.com
