@@ -12,3 +12,11 @@ services:
     env_file: [prod.env]
     environment:
       DEMO_PRODUCTION: "true"    # here, not in prod.env, so it can't be left out
+
+  # Grafana: no anonymous viewing (the demo allows it), no self sign-up, and the admin password comes from prod.env.
+  # For more than a couple of people, sign in through your identity provider instead (GF_AUTH_GENERIC_OAUTH_*).
+  grafana:
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in prod.env}

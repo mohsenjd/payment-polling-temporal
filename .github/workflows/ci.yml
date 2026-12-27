@@ -120,6 +120,15 @@ jobs:
             echo "::error::production mode started with the demo settings"; exit 1
           fi
           grep -q "Production mode is on, but" refused.log
+      # The production compose file must not leave Grafana open: no anonymous viewing, and no start without a password.
+      - name: Production compose closes Grafana
+        run: |
+          prod() { docker compose -p ci --env-file "$1" -f docker-compose.yml -f docker-compose.prod.yml config; }
+          if prod prod.env.example > /dev/null 2>&1; then
+            echo "::error::prod.env.example starts without a Grafana password"; exit 1
+          fi
+          sed "s/^GRAFANA_ADMIN_PASSWORD=.*/GRAFANA_ADMIN_PASSWORD='x'/" prod.env.example > filled.env
+          prod filled.env | grep -q 'GF_AUTH_ANONYMOUS_ENABLED: "false"'
       - name: App logs
         if: failure()
         run: docker compose --profile app logs app

@@ -100,7 +100,7 @@ and wires the database connection automatically:
 | Temporal (dev server) | `localhost:7233`, UI http://localhost:8233 |
 | Mailpit | SMTP `localhost:1025`, UI http://localhost:8025 |
 | Prometheus | http://localhost:9090 (scrapes the app, evaluates the alert rules) |
-| Grafana | http://localhost:3000 (the Payments dashboard; view without logging in; admin / `grafana-change-me`) |
+| Grafana | http://localhost:3000 (the Payments dashboard; view without logging in; admin / `grafana-change-me`; the production compose file requires a login) |
 
 Containers keep running (and keep their data in named volumes) after the app stops.
 `docker compose down` stops them; `docker compose down -v` also wipes the data.
@@ -1208,7 +1208,7 @@ In production mode `/demo.html`, `/fake-psp/**` and `/fake-merchant/**` also ans
 - Point the settlement run at your provider's real report (often a file in a bucket or over SFTP, sometimes days
   late), in the provider's own time zone and cut-off; include fees and payouts, and give finance an export.
 - Route the Prometheus alerts somewhere (Alertmanager → Slack/PagerDuty), and link each alert to its dashboard panel.
-- Turn off Grafana's anonymous viewing and sign in through your identity provider; set the admin password from a secret.
+- Grafana: `docker-compose.prod.yml` already turns off anonymous viewing and sign-up and takes the admin password from `GRAFANA_ADMIN_PASSWORD` in `prod.env` (compose refuses to start without it; CI checks both). Sign in through your identity provider instead of a shared admin login.
 - Set the `ProviderSlow` threshold and the histogram buckets from your provider's real latency; the client timeouts (3 s connect, 10 s read, in `CallTimeouts`) must stay below the 15 s activity timeout, which is checked when the app starts.
 - Set `demo.merchant.secret-encryption-key(s)` from a secret manager (or encrypt webhook secrets with a KMS), and rotate it on a schedule and whenever someone with access leaves ([how](#rotating-the-encryption-key)).
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) with MFA, and per-person accounts so the audit trail names a person, not `ops`.
