@@ -274,6 +274,13 @@ curl -s -u ops:ops-change-me -X POST localhost:8080/api/admin/merchants/m_123/ke
   -H 'Content-Type: application/json' -d '{"graceMinutes":1440,"reason":"routine rotation"}'
 ```
 
+**Merchants can do the same themselves**, with any working key: `GET /api/keys`, `POST /api/keys` (`{"name": …}`) and
+`POST /api/keys/{keyId}/revoke` (optional `graceMinutes`, `reason`). The merchant is the key's owner, never a path
+or body field; another merchant's key id is a `404`. The same rules apply (5 active keys, grace up to 7 days, the
+last working key can't be revoked), but there is no `force`: locking itself out is for ops to do on request. Events
+are audited with the merchant as the actor. Note that a leaked key can also mint and revoke keys, as it can already
+change the webhook URL: revoke it from the admin API, which also works when the merchant's keys are all gone.
+
 - The new key (`pk_` + 256 random bits) is returned once, with `Cache-Control: no-store`; only its hash and its first
   11 characters (`prefix`, to tell keys apart) are kept.
 - Both keys work until the old one's revocation takes effect (`graceMinutes`, 0 by default, at most 7 days).
@@ -1013,6 +1020,9 @@ docker run --rm -v "$PWD/ops/prometheus:/etc/prometheus:ro" -w /etc/prometheus -
   its grace period, a revoked key fails on the next request, the last working key can't be revoked without
   `force`), ops-only and validated, at most 5 keys; a merchant over its limit gets `429` with an honest
   `Retry-After` while other merchants and ops are unaffected. `MerchantRateLimiterTest`: the token bucket on a fake clock.
+- `MerchantOwnKeysIntegrationTest`: a merchant creates a key, switches over, revokes the old one with the old key and
+  is refused the last one (even with `force`); another merchant sees none of it (`404`), ops and no key are refused,
+  6th key `409`, blank name `400`; both actions audited as the merchant.
 - `SecurityIntegrationTest` (failed authentications): an address sending bad and missing keys gets `429` after its
   burst, while a key that worked from the same address, ops and other addresses carry on; the counters move.
   `AuthFailureLimiterTest`: the per-address bucket on a fake clock, memory bound, known keys.
@@ -1213,7 +1223,7 @@ In production mode `/demo.html`, `/fake-psp/**` and `/fake-merchant/**` also ans
 - Set `demo.merchant.secret-encryption-key(s)` from a secret manager (or encrypt webhook secrets with a KMS), and rotate it on a schedule and whenever someone with access leaves ([how](#rotating-the-encryption-key)).
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) with MFA, and per-person accounts so the audit trail names a person, not `ops`.
 - Run the app as a database user that may only `INSERT` and `SELECT` on `audit_events` (the table's owner could drop its triggers), ship events to long-term storage, and decide how long to keep them.
-- Let merchants create and rotate their own API keys from a dashboard (today ops do it through the admin API). Keys that haven't been used for months can be revoked automatically: set `demo.api-key-expiry.unused-after` (e.g. `90d`, off by default). A key never used counts from its creation, each revocation is audited as `system`, and a merchant's last working key is never revoked this way (it is logged instead); `merchant_api_keys_expired_total` counts them.
+- Merchants can already rotate their own API keys through `/api/keys`; a dashboard on top of it is up to your portal. Keys that haven't been used for months can be revoked automatically: set `demo.api-key-expiry.unused-after` (e.g. `90d`, off by default). A key never used counts from its creation, each revocation is audited as `system`, and a merchant's last working key is never revoked this way (it is logged instead); `merchant_api_keys_expired_total` counts them.
 - The rate limit is per app instance: with N instances a merchant gets up to N times its limit. Share it through Redis or enforce it at the API gateway. The same goes for the per-address limit on failed authentications; also limit at the gateway or WAF, which sees addresses before they reach any app instance, and set `trusted-proxies` to your load balancer's addresses. The limit on wrong ops passwords is per instance too.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start. Refunding from a reconciliation needed no version: it only adds a signal and code after the wait, so a waiting case's history replays unchanged.
 - Raise `unknown-reference-limit` if your provider's reads can lag right after a create (a fresh reference may 404 briefly).
