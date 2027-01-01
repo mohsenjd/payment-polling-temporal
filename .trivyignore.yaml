@@ -1,10 +1,4 @@
 # Accepted findings of the image scan (CI, "Container image"), each with why it doesn't apply and when to look again.
-vulnerabilities:
-  # busybox: Alpine 3.24 has no fixed package yet (the Dockerfile's apk upgrade takes it once there is one). The image's
-  # only use of busybox is the HEALTHCHECK's `wget` of http://127.0.0.1 and /bin/sh for it; no outside input reaches either.
-  - id: CVE-2026-124747
-    statement: wget FTP resume overflow; wget is only used for the HTTP health check on 127.0.0.1.
-    expired_at: 2027-01-31
-  - id: CVE-2026-38754
-    statement: ash ifsbreakup() overflow; the shell only runs the fixed HEALTHCHECK command, never outside input.
-    expired_at: 2027-01-31
+# None at the moment: the two busybox findings accepted earlier were fixed by Alpine, and a fresh build (apk upgrade)
+# takes the fix. Add an entry only for a finding that has no fix yet, with a statement and an expired_at date.
+vulnerabilities: []

@@ -207,6 +207,24 @@ that the migrations seed, which are in this repository. Each revocation is audit
 and the fake provider and merchant answer nobody, and `demo-key-…` gets `401`. On a fresh database this is the only
 way past the published-keys check: the app can't be started to revoke them through the admin API.
 
+**Running the app as a restricted database user.** By default the app connects as the database owner, which could
+also drop the triggers that keep `audit_events` append-only. `ops/db/app-role.sql` creates `payments_app`: it can read
+and write the app's tables, but not change the schema, and on `audit_events` it can only insert and select. Flyway keeps
+the owner's rights through its own settings:
+
+```bash
+# once, after the first start has migrated the database (as the owner):
+docker compose exec -T postgres psql -U payments -d payments -v app_password="'<new password>'" -f - < ops/db/app-role.sql
+# then in prod.env:
+#   DB_USERNAME='payments_app'   DB_PASSWORD='<new password>'
+#   SPRING_FLYWAY_USER='payments'   SPRING_FLYWAY_PASSWORD='<the owner password>'
+```
+
+Tried on the demo database: the app started as `payments_app` (Flyway as the owner), took a payment, created and
+revoked a key and wrote audit events; as that role `update`, `delete`, `truncate` and `drop trigger` on `audit_events`,
+`create table` and reading `flyway_schema_history` are refused. A later migration that adds a table gets the same
+grants; one that adds an audit-like table needs its own `revoke`. Without the setup the app still runs as the owner.
+
 The image is built and scanned in CI (job *Container image*), but not pushed to a registry. CI then starts it with
 Postgres and Temporal, waits for it to report healthy, and sends a payment through. It also checks that production
 mode refuses the demo settings. The scan is Trivy: it fails on any HIGH or CRITICAL finding that has a fix. To scan
@@ -227,10 +245,8 @@ Findings are handled like this:
   brings that version or newer.
 - **Alpine fixes.** The image takes Alpine's security fixes at build time (`apk upgrade`).
 - **Accepted findings.** What can't be fixed yet is listed in `.trivyignore.yaml`, each entry with why it doesn't
-  apply here and an expiry date that makes CI fail again:
-  - Two Spring MVC issues in XSLT views and server-sent events. The app uses neither, and the fix only exists in
-    Spring Framework 7.
-  - Two busybox issues that Alpine hasn't fixed yet.
+  apply here and an expiry date that makes CI fail again. It is empty now: the Spring MVC findings went with Spring
+  Framework 7, and the busybox ones once Alpine shipped a fix.
 
 **Staying patched.** New vulnerabilities are published against images that haven't changed, so a scan at build time
 isn't enough:
@@ -1222,7 +1238,7 @@ In production mode `/demo.html`, `/fake-psp/**` and `/fake-merchant/**` also ans
 - Set the `ProviderSlow` threshold and the histogram buckets from your provider's real latency; the client timeouts (3 s connect, 10 s read, in `CallTimeouts`) must stay below the 15 s activity timeout, which is checked when the app starts.
 - Set `demo.merchant.secret-encryption-key(s)` from a secret manager (or encrypt webhook secrets with a KMS), and rotate it on a schedule and whenever someone with access leaves ([how](#rotating-the-encryption-key)).
 - Replace the demo passwords (`DEMO_SECURITY_OPS_PASSWORD`, `DEMO_SECURITY_METRICS_PASSWORD`, as `{bcrypt}` hashes) and give Prometheus its password via `password_file`. For more than a couple of operators, use your identity provider (OAuth2 / OIDC) with MFA, and per-person accounts so the audit trail names a person, not `ops`.
-- Run the app as a database user that may only `INSERT` and `SELECT` on `audit_events` (the table's owner could drop its triggers), ship events to long-term storage, and decide how long to keep them.
+- Run the app as the restricted database user from `ops/db/app-role.sql` (see "Running the app as a restricted database user"; the table's owner could drop the audit triggers), ship events to long-term storage, and decide how long to keep them.
 - Merchants can already rotate their own API keys through `/api/keys`; a dashboard on top of it is up to your portal. Keys that haven't been used for months can be revoked automatically: set `demo.api-key-expiry.unused-after` (e.g. `90d`, off by default). A key never used counts from its creation, each revocation is audited as `system`, and a merchant's last working key is never revoked this way (it is logged instead); `merchant_api_keys_expired_total` counts them.
 - The rate limit is per app instance: with N instances a merchant gets up to N times its limit. Share it through Redis or enforce it at the API gateway. The same goes for the per-address limit on failed authentications; also limit at the gateway or WAF, which sees addresses before they reach any app instance, and set `trusted-proxies` to your load balancer's addresses. The limit on wrong ops passwords is per instance too.
 - Changing workflow code while workflows are running needs [versioning](https://docs.temporal.io/develop/java/versioning) (`Workflow.getVersion`) so in-flight histories still replay. The unknown-reference change does this, and `PaymentTrackingReplayTest` checks it; earlier changes assumed a clean start. Refunding from a reconciliation needed no version: it only adds a signal and code after the wait, so a waiting case's history replays unchanged.
