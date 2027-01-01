@@ -39,6 +39,12 @@ class ProductionStartIntegrationTest {
     @Autowired JdbcClient jdbc;
 
     @Test
+    void theTestsOwnerConnectionIsRecognisedAsOwner() {
+        // The tests connect as the database's owner, who could drop audit_events' triggers.
+        assertThat(com.example.paymentpolling.config.ProductionReadiness.ownsAuditTable(jdbc)).isTrue();
+    }
+
+    @Test
     void publishedKeysAreRevokedAndTheAppStarts() {
         int seeded = jdbc.sql("select count(*) from merchant_api_keys where key_prefix like 'demo-key-%' or key_prefix like 'test-key-%'")
                 .query(Integer.class).single();

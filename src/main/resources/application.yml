@@ -41,6 +41,8 @@ demo:
                                # (README, "Production mode"); false: the same list is a startup warning
   revoke-published-keys: false # true: revoke the API keys the migrations seed (they are in the repository) at startup,
                                # audited; how a fresh production database gets past the check above
+  require-restricted-db-user: false  # true: production mode also refuses a database user that owns audit_events
+                               # (it could drop the append-only triggers); see ops/db/app-role.sql
   default-merchant-callback-url: http://localhost:${server.port}/fake-merchant/webhook
   psp:
     base-url: http://localhost:${server.port}/fake-psp

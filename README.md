@@ -223,7 +223,7 @@ docker compose exec -T postgres psql -U payments -d payments -v app_password="'<
 Tried on the demo database: the app started as `payments_app` (Flyway as the owner), took a payment, created and
 revoked a key and wrote audit events; as that role `update`, `delete`, `truncate` and `drop trigger` on `audit_events`,
 `create table` and reading `flyway_schema_history` are refused. A later migration that adds a table gets the same
-grants; one that adds an audit-like table needs its own `revoke`. Without the setup the app still runs as the owner.
+grants; one that adds an audit-like table needs its own `revoke`. Without the setup the app still runs as the owner; set `demo.require-restricted-db-user=true` (env `DEMO_REQUIRERESTRICTEDDBUSER`) to make production mode refuse an owner connection.
 
 The image is built and scanned in CI (job *Container image*), but not pushed to a registry. CI then starts it with
 Postgres and Temporal, waits for it to report healthy, and sends a payment through. It also checks that production

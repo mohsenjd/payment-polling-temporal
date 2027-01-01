@@ -68,6 +68,16 @@ class ProductionReadinessTest {
     }
 
     @Test
+    void anOwnerDatabaseUserIsRefusedOnlyWhenAskedFor() throws Exception {
+        var owner = (java.util.function.BooleanSupplier) () -> true;
+        assertThat(new ProductionReadiness(ready(), NO_KEYS, () -> 0, owner).problems()).isEmpty(); // default: allowed
+        assertThat(new ProductionReadiness(ready().withProperty("demo.require-restricted-db-user", "true"), NO_KEYS, () -> 0, owner)
+                .problems()).singleElement().asString().contains("owns audit_events");
+        assertThat(new ProductionReadiness(ready().withProperty("demo.require-restricted-db-user", "true"), NO_KEYS, () -> 0,
+                () -> false).problems()).isEmpty(); // a restricted user passes
+    }
+
+    @Test
     void eachRuleOnItsOwn() throws Exception {
         assertThat(new ProductionReadiness(ready().withProperty("demo.security.ops.password", "{noop}long-but-plain"), NO_KEYS)
                 .problems()).singleElement().asString().contains("not a {bcrypt}");

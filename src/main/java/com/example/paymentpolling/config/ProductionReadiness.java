@@ -54,10 +54,12 @@ public class ProductionReadiness implements InitializingBean {
     private final Environment env;
     private final Supplier<List<String>> activeDemoKeys;
     private final IntSupplier revokePublishedKeys;
+    private final java.util.function.BooleanSupplier ownsAuditTable;
 
     @org.springframework.beans.factory.annotation.Autowired
     public ProductionReadiness(Environment env, JdbcClient jdbc, TransactionTemplate tx, AuditTrail audit) {
-        this(env, () -> activeDemoKeys(jdbc), () -> tx.execute(s -> revokePublishedKeys(jdbc, audit)));
+        this(env, () -> activeDemoKeys(jdbc), () -> tx.execute(s -> revokePublishedKeys(jdbc, audit)),
+                () -> ownsAuditTable(jdbc));
     }
 
     ProductionReadiness(Environment env, Supplier<List<String>> activeDemoKeys) {
@@ -65,9 +67,15 @@ public class ProductionReadiness implements InitializingBean {
     }
 
     ProductionReadiness(Environment env, Supplier<List<String>> activeDemoKeys, IntSupplier revokePublishedKeys) {
+        this(env, activeDemoKeys, revokePublishedKeys, () -> false);
+    }
+
+    ProductionReadiness(Environment env, Supplier<List<String>> activeDemoKeys, IntSupplier revokePublishedKeys,
+                        java.util.function.BooleanSupplier ownsAuditTable) {
         this.env = env;
         this.activeDemoKeys = activeDemoKeys;
         this.revokePublishedKeys = revokePublishedKeys;
+        this.ownsAuditTable = ownsAuditTable;
     }
 
     public static boolean isProduction(Environment env) {
@@ -157,6 +165,11 @@ public class ProductionReadiness implements InitializingBean {
                         + ": any client could choose its own address with X-Forwarded-For");
             }
         }
+        if (env.getProperty("demo.require-restricted-db-user", Boolean.class, false) && ownsAuditTable.getAsBoolean()) {
+            p.add("the app's database user owns audit_events (or is a member of its owner), so it could drop the triggers"
+                    + " that keep it append-only: connect as a restricted user (ops/db/app-role.sql), with Flyway as the owner"
+                    + " (demo.require-restricted-db-user=true asked for this)");
+        }
         List<String> keys = activeDemoKeys.get();
         if (!keys.isEmpty()) {
             p.add("API keys published in the repository are still active (" + String.join(", ", keys)
@@ -179,6 +192,13 @@ public class ProductionReadiness implements InitializingBean {
         return jdbc.sql("select merchant_id || ' ' || coalesce(key_prefix, '(no prefix)') from merchant_api_keys"
                         + " where (revoked_at is null or revoked_at > now()) and " + PUBLISHED + " order by 1")
                 .param("hashes", publishedHashes()).query(String.class).list();
+    }
+
+    /** Whether the connected user could drop the audit table's triggers: it owns the table, or is a member of its owner. */
+    public static boolean ownsAuditTable(JdbcClient jdbc) {
+        return jdbc.sql("select coalesce(bool_or(pg_has_role(current_user, relowner, 'MEMBER')), false)"
+                        + " from pg_class where relname = 'audit_events' and relkind = 'r' and relnamespace = 'public'::regnamespace")
+                .query(Boolean.class).single();
     }
 
     private static final String PUBLISHED = """
